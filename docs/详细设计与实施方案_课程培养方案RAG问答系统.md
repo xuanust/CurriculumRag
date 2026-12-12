@@ -3,7 +3,7 @@
 | 项 | 内容 |
 |---|---|
 | 文档编号 | CRAG-DD-v1.0 |
-| 版本 | v1.0 |
+| 版本 | v1.1 |
 | 编制日期 | 2026-12-12 |
 | 依据文件 | 《选题报告·课程培养方案 RAG 问答系统》（下称"开题报告"） |
 | 文档性质 | 详细设计与实施方案（工程手册级） |
@@ -14,6 +14,7 @@
 | 版本 | 日期 | 修订内容 |
 |---|---|---|
 | v1.0 | 2026-12-12 | 初稿。基于开题报告与五轮需求澄清结论编制 |
+| v1.1 | 2026-12-12 | 新增第 11 章云端部署方案（2 核 2G）；重写 §10.2 Docker 部署为"本地构建＋镜像分发"；同步 §2.3 部署拓扑、§9.3 资源清单、§8.5 验收项 14 |
 
 ---
 
@@ -105,6 +106,25 @@ flowchart TD
 ```
 
 > 关键约束：**S5 的输出必须携带固定声明**——"本结果由系统按课程编号归集计算，不构成毕业资格认定，最终以教务审核为准。"该声明不可关闭、不可省略，写死在生成模板中（见附录 B-4）。
+
+### 1.5 与当前代码实现的差距
+
+本文档描述的是**目标设计**；仓库中已有 MVP 实现（commit `a3d753b`）。部署前必须知道两者差在哪，否则会按文档去验收不存在的功能。
+
+| 能力 | 文档设计 | 当前代码 | 差距影响 |
+|---|---|---|---|
+| 检索 | BM25 ＋ 向量 ＋ RRF ＋ 重排 | **仅 BM25 ＋ RRF**，稠密通道留空，固定 `degraded=["dense_off"]` | 口语化问句召回偏弱；不影响部署可行性 |
+| 向量库 | Chroma（元数据前置过滤） | 无（`requirements.txt` 无 chroma/numpy 直依赖） | 2C2G 反而更省内存，无需额外改 |
+| 前端 | Vue3 ＋ Element Plus | **无任何页面**，只有 `/docs` Swagger | 阶段一只能通过 API 演示（§11.3） |
+| 流式回答 | SSE 两段式 | 普通 JSON（`POST /api/chat` 同步返回） | 无首字延迟指标可言 |
+| 断言校验 | 三类断言 ＋ 状态机 | 仅数字回查（含 `subtotal_misuse`） | 核心亮点已具备，条件型断言未覆盖 |
+| 学分归集 | `CreditAggregator` ＋ 基线建档 ＋ 双对账 | **未实现** | `/api/credit/*` 不存在，核算题不可答 |
+| 数据表 | 15 张 | 6 张（documents/blocks/chunks/sessions/messages/audit_log） | 基线、课程、别名、评测表均缺 |
+| 评测 | 6 配置对照 ＋ 120 题 | 无 | 验收项 6—9 暂时无法执行 |
+| CLI | ingest / seed / ask / stats | 只有 `seed`、`ask` | 本地建库需补命令（§11.11 第 2 项） |
+| 索引性能 | 进程级缓存 | **每请求全量重建** | 2C2G 上的头号隐患（§11.11 第 1 项） |
+
+> 结论：**阶段一部署只验证"链路通"，不验证指标**。§8.5 的 14 项验收要到阶段二才具备执行条件；阶段一的验收口径是 §11.13 的 9 步检查清单。
 
 ---
 
@@ -219,7 +239,16 @@ flowchart LR
     P1 -->|"HTTPS"| X2["嵌入/重排 API"]
 ```
 
-**对外只暴露 8080**；api 容器不映射宿主端口。外部 API Key 通过环境变量注入，不写入镜像。
+**部署载体已收敛为单台 2 核 2G 云服务器**（决策见 §11.1），因此上图是**阶段二**的目标形态：nginx 持有 8080，api 只在容器网络内暴露 8000。
+
+**阶段一（当前 MVP）没有 web 容器**——前端尚未实现，由 api 直接发布 `8080:8000`。两阶段的对外端口一致（都是 8080），切换时只改 compose 里的端口映射，不影响已发出去的访问地址。
+
+其他约束：
+
+- **api 容器不映射宿主端口**（阶段二）；阶段一因无 nginx，需临时映射。
+- 外部 API Key 通过 `env_file` 注入，**不写入镜像、不进 git**（§11.6）。
+- 镜像**不在服务器上构建**（2C2G 构建会 OOM），改为本地构建后分发（§11.4）。
+- uvicorn 固定 `--workers 1`：多 worker 会各自持有一份 BM25 索引缓存，在 2G 内存上纯属浪费（§11.11）。
 
 ### 2.4 技术选型
 
@@ -232,7 +261,7 @@ flowchart LR
 | 稀疏检索 | rank_bm25 + jieba | 0.2 | 语料量级（约 3—8k 子块）内存内可承受；BM25Okapi 中文需分词 | Elasticsearch（重）；PG 全文（中文效果差） |
 | 嵌入 | 云端嵌入 API（bge-m3） | — | 免本地算力；1024 维，中英混排稳定 | 百炼 text-embedding-v3；本地 bge-m3 |
 | 重排 | 云端 rerank API（bge-reranker-v2-m3） | — | 与嵌入同源，语义空间一致；免算力 | 不重排（仅 RRF，作对照组） |
-| 生成 | DeepSeek Chat API | deepseek-chat | 中文条款文本质量好、成本低、OpenAI 兼容 | 通义 qwen-plus |
+| 生成 | DeepSeek API（OpenAI 兼容） | `deepseek-flash` / `deepseek-v4-pro` | 中文条款文本质量好、成本低、OpenAI 兼容；**注意 `deepseek-chat` 是别名，会被服务端静默指向 flash**（§11.6.5） | 通义 qwen-plus |
 | PDF 解析 | pdfplumber 主 + PyMuPDF 备 | 0.11 / 1.24 | pdfplumber 表格线识别成熟；PyMuPDF 补字符坐标与跨页 | Camelot（依赖 Ghostscript） |
 | 文档解析（Word） | python-docx | 1.1 | 直接取段落样式与表格网格，优于格式转换 | docx2python |
 | 分词 | jieba + 自定义课程词典 | 0.42 | 课程名必须整词切分，否则 BM25 命中率崩 | pkuseg |
@@ -2367,7 +2396,7 @@ flowchart LR
 | 11 | **新增** | 基线缺失降级 | 缺失时 `gap` 必为 `NULL`，前端不出差值 | 4 道 `C-` 题验证 |
 | 12 | **新增** | 版本区分 | 跨版题正确率 ≥ **0.85**；E4 实验体现过滤增益 | 10 题跨版子集 |
 | 13 | **新增** | 误拒率 | ≤ **0.10** | 100 道应答题统计 |
-| 14 | 交付 | Docker 一键起 | 干净机器 `docker compose up` 后 `/api/health` 全绿 | 现场演示 |
+| 14 | 交付 | 部署可用 | 干净机器上按 §11.4—§11.8 步骤，从拉取镜像到 `/api/health` 全绿 ≤ 15 分钟；重启服务器后服务自启 | 现场演示，用非部署者的账号重跑一次 |
 
 **验收不通过的处置**：任一项不达标，先定位到 §8.3 的对应实验，判断是检索、生成还是校验环节的问题；若属语料或基线缺失导致（见 §9.4 的 R1、R2），按风险应对降级并在报告中如实说明，**不修改阈值凑数**。
 
@@ -2438,6 +2467,7 @@ flowchart LR
 | 基线 | 2023 版《课程体系及学分比例》表 | 向教务索取，**关键依赖** |
 | 成绩 | 采集脚本已就绪（65 条/16 字段，含对账） | 已通过单测 |
 | 软件 | Python 3.11、Node 20、Docker 24+ | 全部开源或免费 |
+| 云服务器 | 2 vCPU / 2 GB / 40 GB，Ubuntu 22.04，已装 Docker | 生产环境；公网 IP ＋ 开放 8080 端口；详见 §11 |
 
 ### 9.4 风险登记表
 
@@ -2507,55 +2537,65 @@ CurriculumRag/
 └── README.md
 ```
 
-### 10.2 Docker 部署
+### 10.2 容器化交付
+
+交付形态是**已构建好的镜像 ＋ compose 文件**，不是"到服务器上 build"。完整步骤、命令与检查清单见 **§11**，此处只给交付物清单。
+
+**交付物**
+
+| 文件 | 作用 | 是否入 git |
+|---|---|---|
+| `docker/Dockerfile.api` | api 镜像定义 | 是 |
+| `docker-compose.yml` | 服务编排（阶段一 api／阶段二 api+web） | 是 |
+| `.dockerignore` | 排除 `data/`、`.git/`、`docs/*.pdf` | 是 |
+| `.env.example` | 变量模板（无真实密钥） | 是 |
+| `crag-api-{tag}.tar.gz` | 构建产物，随包分发 | 否（体积大） |
+
+**compose（阶段一，MVP）**
 
 ```yaml
-# docker-compose.yml
 services:
   api:
-    build: {context: ., dockerfile: docker/Dockerfile.api}
-    env_file: .env
+    image: curriculum-rag-api:${IMAGE_TAG:-0.1.0}
+    env_file: /opt/curriculum-rag/.env
+    ports: ["8080:8000"]
     volumes:
-      - ./data:/app/data          # SQLite / Chroma / BM25 / 原始文件
-    expose: ["8000"]
+      - /opt/curriculum-rag/data:/app/data
+    mem_limit: 900m
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health').status==200 else 1)"]
       interval: 30s
+      timeout: 5s
+      start_period: 20s
       retries: 3
     restart: unless-stopped
-
-  web:
-    build: {context: ., dockerfile: docker/Dockerfile.web}
-    ports: ["8080:80"]
-    depends_on: [api]
-    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 ```
 
+**.env.example**
+
 ```bash
-# .env.example
 DEEPSEEK_API_KEY=sk-xxxx
 DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-EMBED_API_KEY=sk-xxxx
-EMBED_MODEL=bge-m3
-RERANK_API_KEY=sk-xxxx
-RERANK_MODEL=bge-reranker-v2-m3
+GEN_MODEL=deepseek-flash
 ADMIN_TOKEN=change-me
-STUDENT_HASH_SALT=random-32-bytes
-DAILY_TOKEN_LIMIT=3000000
 DB_PATH=/app/data/curriculum.db
-CHROMA_PATH=/app/data/chroma
+DATA_DIR=/app/data
+DEBUG=false
+TZ=Asia/Shanghai
 ```
 
-**一键启动**
+> 变量名与 `core/config.py` 的字段一一对应（pydantic-settings 大小写不敏感）：`DEEPSEEK_API_KEY → deepseek_api_key`。**不设 `DEEPSEEK_BASE_URL` 也能跑**（代码有默认值），但显式写出便于切换供应商。
 
-```bash
-cp .env.example .env      # 填入 Key
-docker compose up -d --build
-docker compose exec api python -m app.cli seed    # 导入演示语料与 120 题测试集
-open http://localhost:8080
-```
+**为什么不在服务器构建**
 
-`seed` 命令是答辩可用性的关键：干净机器上无需现场解析 PDF 即可演示——预置一份已完成解析的 2023 级方案（含 `blocks`、`chunks`、向量库快照）。原始 PDF 仍随包提供，供现场验证解析链路。
+`pip install` 在这台机器上要编译 numpy 一类扩展，`docker build` 的内存峰值常超过 1.5 GB，2C2G 上会 OOM 或耗时 10—20 分钟。构建放本地，服务器只 `docker load` 后启动——这是 §11.4 的既定策略。
+
+**演示可用性**
+
+`seed` 命令保证干净机器无需现场解析 PDF 即可演示（预置已完成解析的语料）。原始 PDF 仍随包提供，供现场验证解析链路。
 
 ### 10.3 文档清单
 
@@ -2582,6 +2622,523 @@ open http://localhost:8080
 | 8 | 60 s | 评测报告页：6 配置对比 + 分题型 | 分层评测与失败归因 |
 
 第 3 步是全场最能体现设计价值的一步：**系统检索到了"相关"内容，却因为语义角色不对而拒绝作答**——这正是开题所说"不能只靠相似度阈值"的实证。
+
+---
+
+## 11 云端部署方案（2 核 2G）
+
+### 11.1 部署目标与已定决策
+
+| 决策项 | 结论 | 理由 |
+|---|---|---|
+| 载体 | 单台 2 vCPU / 2 GB / 40 GB 云服务器，Ubuntu 22.04，已装 Docker | 已具备 |
+| 形态 | Docker，**本地构建镜像 → 打包上传 → 服务器 `docker load`** | 服务器构建会 OOM |
+| 对外访问 | `http://<公网IP>:8080`，**不做域名、不做 HTTPS** | 免 ICP 备案；答辩演示够用 |
+| 语料入库 | **本地解析，只传 `curriculum.db` 与 `data/raw`**；服务器不开放 ingest | 公网零上传面；解析失败本地即可修 |
+| 节奏 | **两阶段**：阶段一 MVP 上云验证 → 阶段二 完整形态部署 | 当前代码为 MVP |
+| 生成模型 | DeepSeek 云端 API（密钥在服务器环境变量，不入镜像） | 无 GPU，2C2G 也跑不动本地模型 |
+
+**目标**：从一个干净的同配置机器开始，15 分钟内让 `/api/health` 返回全绿；重启后自启；出问题 5 分钟内能回滚到上一版本。
+
+**明确不做**：不在服务器构建镜像；不让公网触达 ingest 与 eval；不做多用户并发承诺（设计并发 3，见 §11.2）；不做域名与证书。
+
+### 11.2 资源预算
+
+按语料约 7000 个 `chunk`（三份方案＋大纲）估算常驻内存：
+
+| 项 | 常驻 | 峰值 | 说明 |
+|---|---|---|---|
+| OS（Ubuntu 22.04 最小化） | 150–200 MB | — | 含 sshd |
+| dockerd + containerd | 150–200 MB | — | Docker 方案固定开销 |
+| api 容器：uvicorn 单 worker（fastapi+sqlalchemy+pydantic+httpx） | 140 MB | — | 实测区间 120–170 MB |
+| numpy + jieba 词典 | 75 MB | — | jieba 首次分词后常驻约 50 MB |
+| BM25 索引（7000 chunk） | 25 MB | — | 分词结果与倒排 |
+| SQLite ＋ 页缓存 | 60 MB | — | WAL 模式 |
+| 解析器（pdfplumber） | **0** | +200 MB | 惰性导入，仅 ingest 时出现 |
+| **合计** | **≈ 600 MB** | **≈ 800 MB** | 剩余 1.2 GB 可供页缓存与突发 |
+
+**结论**：2 GB 有充足余量，甚至可再跑一个 frontend 容器。但要注意三点：
+
+1. `--workers 1`。开到 2 时 BM25 缓存与 numpy 各存两份，常驻直接翻到 1.1 GB，收益为零（2 核本就不是瓶颈）。
+2. 解析期峰值 800 MB 是**唯一**会触发 OOM 的时刻，因此 ingest 必须串行且不在问答高峰期跑（§11.11 已把 ingest 移出生产）。
+3. 必须配 swap（§11.7），作用不是"跑得更快"，而是把 OOM Kill 变成可观测的变慢。
+
+**扩容触发信号**（任一出现即需升配或拆分）：
+
+| 信号 | 阈值 | 含义 |
+|---|---|---|
+| 容器 RSS | 持续 > 1.4 GB | 内存不足 |
+| swap 使用率 | 持续 > 30% | 已开始抖动 |
+| 问答 p95 | 持续 > 7 s | 超出 §7.1 预算 |
+| 并发 | 稳定 > 3 路同时问答 | 需求超出单机设计 |
+
+### 11.3 两阶段路线
+
+| | 阶段一（现在 → MVP 验证） | 阶段二（完整形态） |
+|---|---|---|
+| 触发条件 | 本文档确认后即可执行 | 前端、核算链路、评测脚本完成后 |
+| 容器 | 仅 `api` | `api` + `web`（nginx 托管 Vue 构建产物） |
+| 端口 | `8080:8000` 直映射 | `8080:80`，nginx 反代 `/api/*` → `api:8000` |
+| 语料 | 预置 `curriculum.db`（本地解析产物） | 同左，补 2024/2025 级与基线表 |
+| 前端 | 无，`/docs` 看 Swagger | Vue3 页面 |
+| 镜像 | `curriculum-rag-api:{tag}` | 再加 `curriculum-rag-web:{tag}` |
+| 验收 | `/api/health` 全绿、`/api/chat` 能返回答案与引用 | §8.5 全 14 项 |
+
+**两阶段共用**：同一台服务器、同一批目录、同一种镜像分发方式。阶段二只是在 compose 里加一个 `web` 服务并把 api 的 `ports` 改成 `expose`——不重建服务器。
+
+### 11.4 镜像构建与分发（在本地做，不在服务器做）
+
+**Dockerfile.api**
+
+```dockerfile
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Shanghai \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# 依赖单独一层，改代码不重装依赖
+COPY backend/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY backend/app ./app
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health').status==200 else 1)"
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--workers", "1", "--proxy-headers"]
+```
+
+**.dockerignore**（漏了会把 3.1 MB 的 PDF 和 `.git` 全塞进构建上下文）
+
+```
+.git
+docs
+data
+**/__pycache__
+**/.pytest_cache
+.venv
+*.tar.gz
+```
+
+**本地构建与分发**
+
+```bash
+# 1) 本地构建（Windows + Docker Desktop；若本机为 arm64 需加 --platform linux/amd64）
+docker build -f docker/Dockerfile.api -t curriculum-rag-api:0.1.0 .
+
+# 2) 打包（gzip -9 后约 120–160 MB）
+docker save curriculum-rag-api:0.1.0 | gzip -9 > crag-api-0.1.0.tar.gz
+
+# 3) 上传
+scp crag-api-0.1.0.tar.gz root@<公网IP>:/opt/curriculum-rag/images/
+
+# 4) 服务器载入
+ssh root@<公网IP>
+cd /opt/curriculum-rag/images
+gzip -dc crag-api-0.1.0.tar.gz | docker load
+docker images | grep curriculum-rag-api
+```
+
+| 项 | 预期 |
+|---|---|
+| 镜像体积 | 约 400 MB（slim 基础 50 MB + 依赖 330 MB + 代码 < 5 MB） |
+| 压缩后 | 约 120—160 MB |
+| 上传耗时（5 Mbps 上行） | 4—6 分钟 |
+| 本地构建耗时（首次） | 6—10 分钟（需拉基础镜像并发装依赖） |
+
+> **不要把 `data/` 打进镜像**。数据库通过卷挂载，镜像保持无状态，否则每次更新语料都要重建镜像。
+
+### 11.5 语料与数据分发（本地解析，只传数据库）
+
+**为什么不在服务器解析**：一是公网不该有上传口，二是解析期内存峰值 800 MB 且 2 核上要 10—30 秒，三是解析失败只能远程调试。
+
+**本地建库步骤**
+
+```bash
+# 在 backend/ 下，用本地 Python 环境
+python -m app.cli ingest docs/软件学院2024培养方案.pdf \
+    --doc-code SE-2024-PLAN-v1 --grade 2024 --title "软件工程专业培养方案（2024级）"
+python -m app.cli ingest docs/软件学院2020培养方案.pdf \
+    --doc-code SE-2020-PLAN-v1 --grade 2020 --title "软件工程专业培养方案（2020级）"
+# 校验
+python -m app.cli stats
+python -m app.cli ask "数据结构几学分"
+```
+
+> **需补一个 CLI 命令**：当前 `cli.py` 只有 `seed` 与 `ask`，没有 `ingest`（见 §11.11 改造第 1 项）。在补齐之前，替代做法是本地起服务后用 `POST /api/admin/ingest` 上传——功能等价，只是不如命令行顺手。
+
+**传什么、不传什么**
+
+| 上传 | 不上传 |
+|---|---|
+| `backend/data/curriculum.db`（含 blocks/chunks，约 15—40 MB） | 本地 `__pycache__` |
+| `backend/data/raw/*`（原始 PDF/DOCX，供溯源与重放） | `.env`（密钥单独写，§11.6） |
+| `docker-compose.yml`、`Dockerfile.api` | `docs/*.pdf`（已在 raw 里，避免重复） |
+
+```bash
+# 打包上传
+tar czf crag-data-$(date +%F).tgz -C backend data/curriculum.db data/raw
+scp crag-data-*.tgz root@<公网IP>:/opt/curriculum-rag/
+# 服务器解包到卷目录
+cd /opt/curriculum-rag && tar xzf crag-data-*.tgz
+# 期望结构：/opt/curriculum-rag/data/curriculum.db 与 /opt/curriculum-rag/data/raw/
+```
+
+**语料更新流程**（后续每次加方案都走这套）
+
+1. 本地 `ingest` → 本地 `ask` 冒烟 3 题；
+2. 打包 `curriculum.db` 上传覆盖（**先备份线上库**，§11.10）；
+3. `docker compose restart api`（服务启动时 `init_engine` 会重新打开库）；
+4. 访问 `/api/documents` 确认 `parse_status=parsed` 与文档数正确。
+
+### 11.6 密钥管理
+
+密钥这条链上有三个坑，逐个处理：**怎么送到服务器**、**送到的到底是哪一把**、**配错了能不能被发现**。
+
+#### 11.6.1 现状（本机实测）
+
+| 项 | 实测结果 |
+|---|---|
+| 存放位置 | **系统级**环境变量（`HKLM\SYSTEM\Environment`），不是用户级 |
+| 长度/格式 | 35 字符，`sk-` 前缀，无空白或换行 |
+| 有效性 | `GET /v1/models` 返回 200 |
+| 本地 `.env` | **不存在**（`backend/.env` 无此文件），配置中心 `env_file` 指向它但未命中，故本地完全依赖环境变量 |
+| 仓库泄露 | 无。已用 `git grep sk-[A-Za-z0-9]{16,}` 扫描受控文件与工作区，命中 0（`sk-xxxx` 占位符除外） |
+
+结论：**本地能跑，是因为它是系统级变量——所有新进程都会继承。这在服务器上不成立。**
+
+#### 11.6.2 为什么不能"照搬环境变量"
+
+容器只认 `compose` 的 `env_file` / `environment`，**不会继承宿主机的 Windows 环境变量**。宿主机上 `export` 再多，`docker compose exec api printenv` 里也看不到。
+
+因此部署时必须显式注入一次，注入方式决定密钥会不会留下副本。
+
+#### 11.6.3 三种流转方式
+
+| 方式 | 做法 | 密钥副本 | 命令历史 | 评价 |
+|---|---|---|---|---|
+| **A 服务器上手工输入** | 在服务器执行 `read -s`，从键盘读入直接写 `.env` | **无**（只存在于服务器 `.env`） | 记录的是 `read`/`printf`，不含密钥 | **推荐** |
+| B 本地写 `.env` 后 `scp` | 本机新建 `.env` 填好后上传 | 本地留一份 | 不含密钥 | 次选，需确保本地文件不进 git（`.gitignore` 已覆盖 `.env*`） |
+| C 经 ssh 内联展开 | `ssh host "echo $KEY > .env"` | 无 | **本地 `ps` 可见明文** | 不推荐 |
+| D 写进 compose/Dockerfile/CI | — | 多处 | — | **禁止** |
+
+**方式 A 的完整命令**（在服务器上执行，全程不回显）：
+
+```bash
+mkdir -p /opt/curriculum-rag && cd /opt/curriculum-rag
+
+read -rsp "DeepSeek API Key: " DS_KEY && echo
+read -rsp "Admin Token (留空自动生成): " ADM && echo
+[ -z "$ADM" ] && ADM=$(openssl rand -hex 24)
+
+umask 077
+cat > .env <<EOF
+DEEPSEEK_API_KEY=${DS_KEY}
+DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+GEN_MODEL=deepseek-flash
+ADMIN_TOKEN=${ADM}
+DB_PATH=/app/data/curriculum.db
+DATA_DIR=/app/data
+DEBUG=false
+TZ=Asia/Shanghai
+EOF
+
+unset DS_KEY ADM
+chmod 600 .env && chown root:root .env
+ls -l .env          # 期望 -rw------- 1 root root
+```
+
+要点：`umask 077` 保证文件从创建起就不是 644；`unset` 清掉 shell 变量，避免 `history` 之外的地方残留；`read -s` 不回显，屏幕与录屏都看不到。
+
+#### 11.6.4 优先级陷阱：改 `.env` 为什么不生效
+
+`pydantic-settings` 的读取顺序是 **进程环境变量 > `.env` 文件**。
+
+于是出现一种很难查的故障：服务器上 `.bashrc` 或某个 systemd unit 里残留了旧的 `export DEEPSEEK_API_KEY=...`，你改了 `.env` 却毫无效果——因为环境变量把它盖掉了。
+
+**诊断办法：比对指纹，不比对明文。**
+
+```bash
+# 容器内实际生效的 key 指纹（长度 + sha256 前 8 位）
+docker compose exec api python -c \
+  "import os,hashlib; k=os.environ.get('DEEPSEEK_API_KEY',''); print(len(k), hashlib.sha256(k.encode()).hexdigest()[:8])"
+```
+
+把输出的 `(长度, 指纹)` 与 `.env` 里的那一把对照。对不上就是被环境变量覆盖了。指纹是单向哈希，可以放心贴进工单。
+
+排查顺序：`docker compose exec api printenv | grep DEEPSEEK` → `/etc/environment` → `~/.bashrc` → compose 文件里的 `environment:` 段。
+
+#### 11.6.5 模型名陷阱（实测）
+
+用同一把密钥逐个探测 `/v1/chat/completions`，返回体的 `model` 字段揭示了别名关系：
+
+| 请求的 model | 响应 model | 结论 |
+|---|---|---|
+| `deepseek-chat` | `deepseek-flash` | **别名，静默降级到 flash** |
+| `deepseek-reasoner` | `deepseek-flash` | **别名，同样落到 flash** |
+| `deepseek-flash` | `deepseek-flash` | 真实模型 |
+| `deepseek-v4-pro` | `deepseek-v4-pro` | 真实模型，独立档位 |
+
+代码默认 `gen_model = "deepseek-chat"`，能跑通，但**实际执行的是 flash**——"以为在用 chat，其实跑的是轻量档"。所以要显式写：
+
+| 场景 | `GEN_MODEL` | 取舍 |
+|---|---|---|
+| 开发自测、批量评测 | `deepseek-flash` | 便宜、快；条款问答够用 |
+| 答辩演示、复杂条件题 | `deepseek-v4-pro` | 生成质量更好，成本更高 |
+
+**不要**把 `deepseek-chat` 留在生产配置里——它的行为由服务端别名决定，哪天别名改指向，你的输出质量会无声变化。
+
+#### 11.6.6 密钥失效为什么"看不见"
+
+`providers/llm.py` 的这一行是隐患根源：
+
+```python
+try:
+    return self._call_api(prompt, max_tokens or self.settings.gen_max_tokens)
+except Exception:
+    return self._echo(prompt)      # 401 / 超时 / 模型名错 → 全部吞成降级文本
+```
+
+任何失败（密钥错、额度尽、模型名无效、网络超时）都被吞掉，返回一句"（本地降级模式：未配置 DeepSeek Key，以下为检索证据直出…）"，而 `status` 仍是 `answered`。
+
+后果：**答辩现场可能"看起来答得挺好"，实际是证据原文直出，一句自然语言都没生成。** 更糟的是，降级文本里的数字都来自原文，断言校验会判通过，整个链路上没有任何红灯。
+
+**处置（三处，缺一不可）**
+
+| # | 改动 | 效果 |
+|---|---|---|
+| 1 | 区分"未配置"与"调用失败"：`available=False` 才 echo；调用失败应抛出并标记 `degraded=["llm_failed"]` | 失败可见 |
+| 2 | `/api/health` 增加 DeepSeek 可达性探测（`/v1/models`，5 s 超时） | 部署后一眼看出 key 是否通 |
+| 3 | 失败写 `audit_log(event_type='api_error')` | 事后可统计失败率 |
+
+对应 §11.11 改造清单第 6、7 项。
+
+#### 11.6.7 轮换与分环境隔离
+
+| 项 | 做法 |
+|---|---|
+| 双密钥 | 本地调试与服务器生产**各用一把**（DeepSeek 控制台可建多个）。评测批量跑爆额度时不至于连累演示 |
+| 轮换触发 | 密钥曾出现在截图、聊天记录、录屏、公开仓库 → 立即吊销重建 |
+| 轮换步骤 | ① 控制台新建 key → ② 服务器按 §11.6.3 方式 A 覆写 `.env` → ③ `docker compose up -d` 重建 → ④ 跑 §11.6.4 指纹比对 ＋ 一道事实题 → ⑤ 控制台吊销旧 key |
+| 额度护栏 | 代码尚无单日 token 上限（§7.4 设计有，未实现）。评测前先在控制台设消费限额，防跑爆 |
+
+### 11.7 服务器前置配置
+
+**一次做一次，全程约 5 分钟。**
+
+```bash
+# 1) 时区
+sudo timedatectl set-timezone Asia/Shanghai
+
+# 2) 2 GB swap（2G 内存必配；作用是避免 OOM Kill）
+sudo fallocate -l 2G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+sudo sysctl vm.swappiness=10
+echo 'vm.swappiness=10' | sudo tee -a /etc/sysctl.conf
+
+# 3) 目录
+sudo mkdir -p /opt/curriculum-rag/{images,data,backup}
+cd /opt/curriculum-rag
+
+# 4) 防火墙（云厂商安全组需同步放行 8080）
+sudo ufw allow 22/tcp
+sudo ufw allow 8080/tcp
+sudo ufw --force enable
+sudo ufw status
+```
+
+| 检查项 | 期望 |
+|---|---|
+| `free -h` | Swap 行显示 2.0Gi |
+| `swapon --show` | 有 `/swapfile` |
+| `docker --version` | 已装（用户前提） |
+| `docker compose version` | v2.x；若无则 `apt install docker-compose-plugin` |
+| 安全组 | 入方向放行 22、8080（**这一步最容易漏**，漏了本地 curl 通、外网不通） |
+
+### 11.8 启动、自启与健康检查
+
+```bash
+cd /opt/curriculum-rag
+# compose 文件放在此目录（scp 上传）
+IMAGE_TAG=0.1.0 docker compose up -d
+
+# 观察
+docker compose ps
+docker compose logs -f --tail=50 api
+curl -s http://127.0.0.1:8080/api/health
+```
+
+**期望输出**
+
+```json
+{"status": "ok", "app": "课程培养方案 RAG 问答系统 (MVP)", "documents": 3}
+```
+
+`status` 为 `ok_no_data` 说明容器起来了但库里没文档——回去查 §11.5 的 `data/` 挂载路径。
+
+**自启**：`restart: unless-stopped` 已覆盖容器级自启；再确保 Docker 服务本身开机启动：
+
+```bash
+sudo systemctl enable docker
+# 验证：重启后 60 秒内
+sudo reboot
+# 重连后
+curl -s http://127.0.0.1:8080/api/health
+```
+
+**从外网验证**（不要只在本机 curl，必须换台机器或手机热点）：
+
+```bash
+curl -s http://<公网IP>:8080/api/health
+curl -s -X POST http://<公网IP>:8080/api/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"数据结构几学分","grade":2023}'
+```
+
+### 11.9 升级与回滚
+
+**版本化 tag，永远保留上一版镜像。**
+
+```bash
+# 升级
+docker load < 新版本.tar.gz          # 得到 curriculum-rag-api:0.2.0
+cd /opt/curriculum-rag
+sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=0.2.0/' .env   # 或改 compose
+docker compose up -d
+curl -s http://127.0.0.1:8080/api/health
+
+# 回滚（5 分钟内）
+IMAGE_TAG=0.1.0 docker compose up -d
+```
+
+| 规则 | 说明 |
+|---|---|
+| 镜像保留 | 至少留当前与上一版，`docker image prune -f` 只清无 tag 的悬空镜像 |
+| 数据库变更 | 目前**无 Alembic 迁移**（§11.11 第 9 项），schema 变更必须"停服→备份→替换 db 文件"，不能靠重启 |
+| 升级前 | 先跑 §11.10 备份，再动 |
+| 验证顺序 | `/api/health` → `/api/documents` → 3 道冒烟题（事实／核算／范围外各一） |
+
+### 11.10 备份与恢复
+
+**每日备份**（SQLite 必须用 `.backup` 而非 `cp`，否则可能拿到写入中的半页）
+
+```bash
+cat > /opt/curriculum-rag/backup.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+D=/opt/curriculum-rag
+STAMP=$(date +%F)
+python3 - <<PY
+import sqlite3
+src = sqlite3.connect("$D/data/curriculum.db")
+dst = sqlite3.connect("$D/backup/curriculum-$STAMP.db")
+src.backup(dst); dst.close(); src.close()
+PY
+tar czf "$D/backup/raw-$STAMP.tgz" -C "$D/data" raw
+find "$D/backup" -name 'curriculum-*.db' -mtime +7 -delete
+find "$D/backup" -name 'raw-*.tgz' -mtime +7 -delete
+EOF
+chmod +x /opt/curriculum-rag/backup.sh
+
+# 每日 03:30
+(crontab -l 2>/dev/null; echo "30 3 * * * /opt/curriculum-rag/backup.sh >> /var/log/crag-backup.log 2>&1") | crontab -
+```
+
+| 项 | 保留 | 说明 |
+|---|---|---|
+| `curriculum-YYYY-MM-DD.db` | 7 份 | 单份约 15—40 MB |
+| `raw-YYYY-MM-DD.tgz` | 7 份 | 原始方案文件 |
+| 异地 | 建议每周 `scp` 一份到本机 | 云盘可靠性不等于不会误删 |
+
+**恢复**
+
+```bash
+cd /opt/curriculum-rag
+docker compose stop api
+cp backup/curriculum-2026-12-12.db data/curriculum.db
+docker compose start api
+curl -s http://127.0.0.1:8080/api/health
+```
+
+> 备份脚本用 `python3` 而非 `sqlite3` 命令：Ubuntu 最小化镜像常不带 sqlite3 CLI，python3 一定在。
+
+### 11.11 上线前代码改造清单
+
+按"不改会出事"的顺序排。前 3 项属阻塞项；第 7 项虽不阻塞启动，但不做会让密钥故障静默通过，同样列为上线前必改。
+
+| # | 改造 | 现状 | 不改的后果 | 工作量 |
+|---|---|---|---|---|
+| 1 | **BM25 索引进程级缓存** | `pipeline.py:58` 每请求 `HybridRetriever()` 全量重建 | 7000 chunk 时每问多 1.5—3 s CPU，2 核直接打满 | 2—3 h |
+| 2 | **补 `cli ingest` 命令** | 只有 `seed`／`ask` | "本地建库"只能靠起服务上传，流程别扭 | 1 h |
+| 3 | `DEBUG=false` ＋ CORS 白名单 | 默认 `Debug=True`，`allow_origins=["*"]` | 暴露堆栈、任意站点可调接口 | 0.5 h |
+| 4 | `admin_token` 走 Header ＋ 强制非默认 | 现在作为 `Form` 字段，默认 `change-me` | 令牌进请求日志；默认值等于没校验 | 0.5 h |
+| 5 | 固定 `--workers 1` | 未指定，默认 1（需显式写死防误改） | 误开多 worker 会内存翻倍 | 5 min |
+| 6 | `/api/health` 增加依赖探测 | 只查文档数 | 无法区分"服务挂了"与"DeepSeek 401" | 1 h |
+| 7 | **LLM 失败不得静默降级** | `llm.py:30` `except Exception → _echo`，401／超时／模型错全吞 | 密钥配错时仍返回 `answered`，答辩现场看不出异常（§11.6.6） | 1 h |
+| 8 | 日志与审计落文件 ＋ 轮转 | 仅 stdout | 排障无历史 | 0.5 h |
+| 9 | 补 Alembic 迁移或明确"停服换库" | 无迁移，表结构变化即崩 | 升级时 schema 不兼容会启动失败 | 4 h／或写进运维手册 |
+
+第 1 项的实现要点（保持最小改动，别动接口）：
+
+```python
+# retriever.py 顶层
+_CACHE: dict[tuple[int | None, str], tuple[list[Chunk], BM25Okapi]] = {}
+
+def _corpus_fingerprint(s) -> str:
+    row = s.execute(text("SELECT COUNT(*), MAX(id) FROM chunks")).one()
+    return f"{row[0]}:{row[1]}"
+
+def get_index(s, grade):
+    key = (grade, _corpus_fingerprint(s))
+    if key not in _CACHE:
+        _CACHE.clear()                # 语料变更即淘汰旧索引
+        _CACHE[key] = _build(s, grade)
+    return _CACHE[key]
+```
+
+> 缓存键必须含语料指纹（`COUNT + MAX(id)`）。只按 `grade` 做键的话，重新 ingest 后进程仍用旧索引，出现"库里有了但检索不到"的诡异现象。
+
+### 11.12 故障排查对照表
+
+| 现象 | 最可能原因 | 定位命令 | 处置 |
+|---|---|---|---|
+| 容器反复重启 | 启动即崩（配置/依赖） | `docker compose logs --tail=100 api` | 看 traceback；多因 `.env` 缺失或 `DB_PATH` 目录无写权限 |
+| `docker compose ps` 显示 `Exit 137` | 被 OOM Kill | `dmesg -T` 后过滤 oom 关键字 | 确认 swap 已启；确认 `workers=1`；确认没在跑 ingest |
+| 外网 8080 不通，本机 curl 通 | 云安全组未放行 | `sudo ufw status` ＋ 控制台安全组 | 放行 8080（最常见） |
+| `/api/health` 返回 `ok_no_data` | 卷没挂上或 db 没上传 | `docker compose exec api ls -l /app/data` | 修正宿主目录或重传 db |
+| 问答返回 `refused` 且码为 `R_NO_RECALL` | 索引为空／年级不匹配 | `/api/documents` 看 `grade` | 确认请求的 `grade` 与库中文档一致 |
+| DeepSeek 报 401 | 密钥错／额度尽 | `docker compose exec api printenv` 确认存在 `DEEPSEEK_API_KEY` | 改 `.env` 后 `up -d` 重建 |
+| 首问特别慢，后续正常 | 首次要加载 jieba 词典 | 观察第二次耗时 | 属正常；可在启动后跑一道预热题 |
+| `database is locked` | 并发写（问答与 ingest 同时） | `audit_log` 时间线 | 生产环境已禁 ingest；若复现则加重试 |
+| 中文乱码 | 未设 `TZ`／locale | `docker compose exec api date` | 时区用 `TZ=Asia/Shanghai`；响应已强制 UTF-8 |
+
+### 11.13 演示前检查清单
+
+答辩当天按顺序过一遍，全程约 3 分钟：
+
+| # | 检查 | 命令／操作 | 通过标准 |
+|---|---|---|---|
+| 1 | 服务在跑 | `docker compose ps` | `Up (healthy)` |
+| 2 | 健康检查 | `curl http://127.0.0.1:8080/api/health` | `status=ok`，`documents` 数正确 |
+| 3 | 外网可达 | 手机 4G 访问 `http://<IP>:8080/docs` | 能打开 Swagger |
+| 4 | 事实题 | `{"question":"数据结构几学分","grade":2023}` | `status=answered`，含引用与页码 |
+| 5 | 拒答题 | `{"question":"帮我排一下大二课表"}` | `status=refused`，`R_OUT_OF_SCOPE` |
+| 6 | 陷阱题 | 问"专业教育课要求多少学分" | 命中表格但被校验拦下 → 拒答或降级 |
+| 7 | 密钥有效 | 第 4 步有真实生成内容 | 非 echo 降级文本 |
+| 8 | 备份在 | `ls /opt/curriculum-rag/backup` | 有当日文件 |
+| 9 | 备好回滚 | 记录当前 `IMAGE_TAG` | 万一现场出问题可直接切上一版 |
+
+> 第 6 步是整个演示的核心：**检索到了相关内容，但数字来自"小计"行、语义角色不对，系统拒绝作答**。这一步能立住"拒答不是靠阈值、而是靠断言校验"的论点。
 
 ---
 
@@ -2776,6 +3333,11 @@ unsupported：证据中找不到，或数字来自"小计"行而断言用作要�
 | 3 | 配套课程大纲 | 影响别名覆盖率与先修关系完整性 | 本人 |
 | 4 | DeepSeek 与嵌入/重排 API 的 Key 与额度 | 决定开发与评测能否进行 | 本人 |
 | 5 | 论文格式规范（字体、页边距、图表编号） | 决定 W13—W14 排版工作量 | 学院 |
+| 6 | 云服务器公网 IP、SSH 账号、开放端口 | 决定 §11.4 起的所有部署步骤能否执行 | 本人 |
+| 7 | 服务器出网带宽（影响镜像上传耗时，5 Mbps 约 5 分钟） | 决定首次部署时间估计 | 本人 |
+| 8 | `docs/` 下两份 PDF 的可复制性（文本层／扫描件） | 决定是否需要 OCR，进而决定语料入库工作量 | 本人 |
+| 9 | 是否为生产环境单独申请一把 DeepSeek key（与本地调试隔离） | 决定额度护栏与吊销影响面（§11.6.7） | 本人 |
+| 10 | 生成模型档位：`deepseek-flash` 还是 `deepseek-v4-pro` | 决定成本与复杂条件题质量（§11.6.5） | 本人 |
 
 ---
 
