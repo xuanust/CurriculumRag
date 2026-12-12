@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     # 管理端令牌
     admin_token: str = "change-me"
 
+    # 教务系统成绩单爬取（Tabbit CLI）
+    # 留空时自动探测：%LOCALAPPDATA%\Tabbit\LocalAgent\bin\tabbit-cli.exe
+    tabbit_cli: str = ""
+    # 教务系统登录页（前端「跳转登录」按钮目标）
+    cas_login_url: str = "https://cas.ncu.edu.cn:8443/cas/login"
+    # 教务系统主站（融合门户点击进入后打开的教务系统域名）
+    jw_host: str = "jwpt.ncu.edu.cn"
+    # 教务系统「课程成绩查询」页（含课程编号的成绩表格，进入后需点「查询」加载数据）
+    jw_cjcx_url: str = "https://jwpt.ncu.edu.cn/jsxsd/kscj/cjcx_frm"
+
     @property
     def db_dir(self) -> Path:
         p = Path(self.db_path).parent

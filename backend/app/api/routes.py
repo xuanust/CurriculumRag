@@ -119,3 +119,53 @@ def credit_analyze(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"成绩文件解析失败: {e}")
     return result
+
+
+@router.get("/credit/config")
+def credit_config():
+    """返回成绩分析的前端配置（教务系统登录地址）。"""
+    return {"cas_login_url": get_settings().cas_login_url}
+
+
+@router.post("/credit/scrape")
+def credit_scrape(
+    grade: int | None = None,
+    s=Depends(_db),
+):
+    """从浏览器中已打开的教务系统成绩单页面爬取成绩并归集分析。
+
+    前置条件：学生已登录南昌大学教务系统并在浏览器中打开「成绩单」页面。
+    爬取到的表格（含课程编号）按培养方案课程表归集到模块。
+    """
+    from app.modules.credit.analyzer import CreditAnalyzer
+    from app.modules.credit.scraper import ScrapeError, scrape_transcript
+
+    try:
+        scraped = scrape_transcript()
+    except ScrapeError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    tables = scraped.get("tables") or []
+    analyzer = CreditAnalyzer(s)
+    rows = CreditAnalyzer.rows_from_tables(tables)
+    if not rows:
+        src = scraped.get("title") or scraped.get("url") or ""
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"未在页面中识别到成绩表格，请确认已打开教务系统「成绩单」页面"
+                f"（当前检测到：{src}）"
+            ),
+        )
+
+    result = analyzer.analyze_rows(rows, grade)
+    result["source"] = {
+        "url": scraped.get("url"),
+        "title": scraped.get("title"),
+    }
+    if not any(r.code for r in rows):
+        result["warning"] = (
+            "未在成绩单中识别到课程编号，已退化为按课程名匹配，"
+            "课程类型（模块）归集结果仅供参考。"
+        )
+    return result

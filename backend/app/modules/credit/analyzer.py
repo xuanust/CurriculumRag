@@ -18,9 +18,11 @@ from app.modules.query.understanding import canonicalize
 
 
 # 成绩单表格列关键词（用于定位列）
+# 注意：code 必须在 name 之前，否则「课程号/课程编号」这类表头会被 name 的
+# 「课程」子串抢先命中，导致课程编号丢失、被误当作课程名。
 TRANSCRIPT_COLS = {
+    "code": ["课程编号", "课程号", "课程代码", "课程编码", "编号"],
     "name": ["课程名称", "课程名", "课程", "科目"],
-    "code": ["课程编号", "课程号", "编号", "课程编码"],
     "credit": ["学分", "学分数"],
     "score": ["成绩", "分数", "总评", "绩点", "等级"],
 }
@@ -124,26 +126,40 @@ class CreditAnalyzer:
         if header_idx is None:
             return []
         headers = table[header_idx]
-        col_idx = self._locate_transcript_cols(headers)
-        if "name" not in col_idx:
-            return []
-        rows = []
-        for row in table[header_idx + 1 :]:
-            r = self._row_from_cells(headers, row, col_idx)
-            if r.name or r.code:
-                rows.append(r)
+        rows: list[TranscriptRow] = []
+        # 支持左右双栏成绩单（表头对称重复）
+        for sub_headers, start, end in self._split_headers(headers):
+            col_idx = self._locate_transcript_cols(sub_headers)
+            if "name" not in col_idx:
+                continue
+            for row in table[header_idx + 1 :]:
+                cells = row[start:end]
+                r = self._row_from_cells(sub_headers, cells, col_idx)
+                if r.name or r.code:
+                    rows.append(r)
         return rows
 
     @staticmethod
+    def _split_headers(headers: list[str]) -> list[tuple[list[str], int, int]]:
+        """检测左右双栏表头（前一半与后一半对称），拆分为多栏。"""
+        n = len(headers)
+        if n >= 8 and n % 2 == 0:
+            half = n // 2
+            left = [h for h in headers[:half] if h]
+            right = [h for h in headers[half:] if h]
+            if left and left == right:
+                return [(headers[:half], 0, half), (headers[half:], half, n)]
+        return [(headers, 0, n)]
+
+    @staticmethod
     def _find_header_row(table: list[list[str]]) -> int | None:
-        """定位表头行：含「课程名称/课程/学分」关键词。"""
+        """定位表头行：含「课程名称/课程/学分」关键词（忽略空格）。"""
         for i, row in enumerate(table):
-            joined = "".join(row)
+            joined = "".join(row).replace(" ", "")
             if ("课程" in joined or "科目" in joined) and ("学分" in joined or "成绩" in joined or "分数" in joined):
                 return i
-        # 退而求其次：含「课程名」或「学分」单独
         for i, row in enumerate(table):
-            joined = "".join(row)
+            joined = "".join(row).replace(" ", "")
             if "学分" in joined or "成绩" in joined or "分数" in joined:
                 return i
         return None
@@ -151,7 +167,8 @@ class CreditAnalyzer:
     @staticmethod
     def _locate_transcript_cols(headers: list[str]) -> dict[str, int]:
         idx: dict[str, int] = {}
-        for i, h in enumerate(headers):
+        for i, raw_h in enumerate(headers):
+            h = (raw_h or "").replace(" ", "")
             for key, hints in TRANSCRIPT_COLS.items():
                 if key in idx:
                     continue
@@ -161,12 +178,28 @@ class CreditAnalyzer:
         return idx
 
     @staticmethod
+    def _clean_course_name(name: str) -> str:
+        """清洗成绩单课程名中混入的「学期」污染。
+
+        现象：PDF 渲染时「学期」二字与课程名重叠，形成「大学学期生」「线学性期代数」、
+        「J学av期a」「习学近平期新时代」等。
+        规律：『学』插在第 2 个字符位，『期』落在其后（位置 2—5）—— 成对混入时才清洗。
+        """
+        if not name or len(name) < 4:
+            return name
+        if name[1] == "学":
+            qi = name.find("期", 2, 6)
+            if qi != -1:
+                name = name[:1] + name[2:qi] + name[qi + 1 :]
+        return name
+
+    @staticmethod
     def _row_from_cells(headers: list[str], cells: list[str], col_idx: dict) -> TranscriptRow:
         def get(key):
             i = col_idx.get(key)
             return (cells[i].strip() if (i is not None and i < len(cells)) else "")
 
-        name = get("name")
+        name = CreditAnalyzer._clean_course_name(get("name"))
         code = get("code")
         credit_s = get("credit")
         score = get("score")
@@ -175,7 +208,6 @@ class CreditAnalyzer:
             m = re.search(r"-?\d+(?:\.\d+)?", s or "")
             return float(m.group()) if m else None
 
-        # 学分列可能混在名称后括号里（如"数据结构（4学分）"），兜底提取
         if credit_s == "" and name:
             m = re.search(r"(\d+(?:\.\d+)?)\s*学分", name)
             if m:
@@ -253,6 +285,23 @@ class CreditAnalyzer:
 
         return TranscriptRow(name=name, code=code, credit=to_float(credit), score=score, raw=raw)
 
+    @classmethod
+    def rows_from_tables(cls, tables: list[list[list[str]]]) -> list[TranscriptRow]:
+        """把网页抽取的表格矩阵（table -> rows -> cells）转换为成绩行。
+
+        供教务系统爬虫复用：逐表调用 _rows_from_table，自动完成表头定位、
+        列映射与双栏成绩单拆分；非成绩表会被 _rows_from_table 自然跳过。
+        """
+        rows: list[TranscriptRow] = []
+        for table in tables or []:
+            try:
+                # _rows_from_table 是实例方法（内部只调用静态方法），
+                # 此处把 cls 作为 self 传入以复用其表头定位/列映射逻辑。
+                rows.extend(cls._rows_from_table(cls, table))
+            except Exception:
+                continue
+        return rows
+
     def match(self, row: TranscriptRow, grade: int | None = None) -> MatchedCourse | None:
         """课程归一：号 > 名 > 别名 > 模糊。"""
         # L1 课程号
@@ -296,17 +345,26 @@ class CreditAnalyzer:
     def analyze(self, content: bytes, filename: str, grade: int | None = None) -> dict:
         """执行分析，返回结构化结果。"""
         rows = self.parse_transcript(content, filename)
+        return self.analyze_rows(rows, grade)
+
+    def analyze_rows(self, rows: list[TranscriptRow], grade: int | None = None) -> dict:
+        """对已解析的成绩行执行归集分析（文件上传与网页爬取共用）。"""
         matched: list[dict] = []
         unmatched: list[dict] = []
         module_sum: dict[str, float] = {}
-        total_credit = 0.0
+        transcript_credit = 0.0  # 成绩单总学分（全部行）
+        matched_credit = 0.0     # 匹配上培养方案的学分
 
         for row in rows:
+            if row.credit is not None:
+                transcript_credit += row.credit
             m = self.match(row, grade)
+            if m is None and grade is not None:
+                m = self.match(row, None)  # 跨版本回退（成绩单课程可能横跨多版方案）
             if m:
                 credit = m.credit if m.credit is not None else row.credit
                 credit = credit or 0.0
-                total_credit += credit
+                matched_credit += credit
                 module_sum[m.module or "（未分模块）"] = module_sum.get(m.module or "（未分模块）", 0.0) + credit
                 matched.append({
                     "input_name": row.name, "input_code": row.code,
@@ -320,7 +378,8 @@ class CreditAnalyzer:
             "total_rows": len(rows),
             "matched_count": len(matched),
             "unmatched_count": len(unmatched),
-            "total_credit": round(total_credit, 2),
+            "total_credit": round(transcript_credit, 2),
+            "matched_credit": round(matched_credit, 2),
             "modules": [
                 {"module": k, "earned": round(v, 2), "required": None, "gap": None}
                 for k, v in sorted(module_sum.items(), key=lambda x: -x[1])

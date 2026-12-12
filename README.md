@@ -10,7 +10,7 @@
 | 语料入库 | 2020 / 2024 两版培养方案 PDF 解析入库（课程表 190+ / 94 门，含课程名/编码/学分/学时/学期/模块） |
 | 2020 版修复 | 针对 2020 版 PDF 的字符编码错乱（数字/标点映射损坏）建立修复映射，学分/编码精确还原 |
 | 检索问答 | BM25 混合检索（结构化课程行加权）+ 年级版本隔离 + 双闸门拒答 + 断言校验 + 引用卡片 |
-| 成绩分析 | 上传成绩单（CSV/Excel/PDF/Word）→ 课程归一（课程号/名称）→ 学分归集 → 按模块汇总 |
+| 成绩分析 | 跳转教务系统登录 → 从已打开的成绩单页面爬取（含课程编号）→ 课程归一 → 按模块汇总；另支持上传成绩文件 |
 | 前端 | 单页 Web 界面：聊天问答（引用卡片、年级切换）+ 成绩上传分析 + 文档列表 |
 
 ## 快速开始
@@ -28,12 +28,18 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 > 环境变量 `DEEPSEEK_API_KEY`：配置后走真实大模型生成；未配置则降级本地 echo（仍可跑通检索/引用链路）。
+>
+> 「抓取成绩」功能依赖本机已安装 Tabbit 浏览器：前端「① 跳转教务系统登录」会在浏览器新标签页打开
+> 南昌大学统一身份认证（`https://cas.ncu.edu.cn:8443/cas/login`），学生手动登录并进入「成绩单」页面后，
+> 点击「② 抓取成绩并分析」由后端通过 Tabbit CLI 只读抽取当前成绩单表格（含课程编号）并归集。
 
 ## API
 
 - `GET /api/health` — 健康检查
 - `POST /api/chat` — 问答（`{question, grade?, session_key?}`）
-- `POST /api/credit/analyze` — 成绩分析（上传 CSV/Excel/PDF/Word 成绩单）
+- `GET /api/credit/config` — 成绩分析前端配置（教务系统登录地址）
+- `POST /api/credit/scrape` — 从浏览器中已打开的教务系统成绩单页面爬取并归集分析
+- `POST /api/credit/analyze` — 成绩分析（备用：上传 CSV/Excel/PDF/Word 成绩单）
 - `GET /api/documents` — 已入库方案列表
 - `POST /api/admin/ingest` — 上传新培养方案入库
 

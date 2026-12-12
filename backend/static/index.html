@@ -69,7 +69,7 @@ th{color:var(--muted); font-weight:500;}
       <div class="msg assistant">你好！我是培养方案问答助手，可以回答：
 • 课程学分/学时/开课学期（如「数据结构几学分」）
 • 培养目标、毕业要求、课程体系
-• 上传成绩单做学分归集分析
+• 登录教务系统抓取成绩做学分归集分析
 请选择年级后提问。</div>
     </div>
     <div class="inputbar">
@@ -85,10 +85,12 @@ th{color:var(--muted); font-weight:500;}
     </div>
     <div class="card">
       <h3>📊 成绩学分分析</h3>
-      <label>上传成绩单（CSV / Excel / PDF / Word，含「课程名称/课程号/学分/成绩」列）</label>
-      <div class="upload-btn" onclick="document.getElementById('creditFile').click()">点击上传成绩文件</div>
+      <label>登录后先在融合门户点击进入「教务系统」，再回到本页点「抓取」；系统会自动打开成绩查询页并读取（含课程编号）</label>
+      <div class="upload-btn" onclick="openJwLogin()">① 跳转教务系统登录</div>
+      <div class="upload-btn" id="scrapeBtn" onclick="scrapeCredit()">② 抓取成绩并分析</div>
+      <div class="upload-btn" onclick="document.getElementById('creditFile').click()">备用：手动上传成绩文件</div>
       <input type="file" id="creditFile" accept=".csv,.xlsx,.xls,.pdf,.docx,.doc" style="display:none" onchange="analyzeCredit()">
-      <div id="creditResult"><div class="empty">尚未上传成绩</div></div>
+      <div id="creditResult"><div class="empty">尚未抓取成绩</div></div>
     </div>
     <div class="card">
       <h3>📄 已入库培养方案</h3>
@@ -159,6 +161,53 @@ async function ask(){
     addMsg('assistant', '请求失败：'+e.message, '<span class="badge refused">错误</span>');
   }finally{ btn.disabled=false; }
 }
+let jwLoginUrl = 'https://cas.ncu.edu.cn:8443/cas/login';
+async function loadCreditConfig(){
+  try{ const c = await api('/credit/config'); if(c.cas_login_url) jwLoginUrl = c.cas_login_url; }catch(e){}
+}
+function openJwLogin(){
+  window.open(jwLoginUrl, '_blank', 'noopener');
+  document.getElementById('creditResult').innerHTML =
+    '<div class="empty">已打开登录页，请登录后在融合门户点击进入「教务系统」，再点击「② 抓取成绩并分析」</div>';
+}
+function renderCredit(d){
+  let html = '<div class="stat">'+
+    `<div class="box"><div class="num">${d.total_credit}</div><div class="lbl">成绩单总学分</div></div>`+
+    `<div class="box"><div class="num">${d.matched_credit ?? d.total_credit}</div><div class="lbl">匹配学分</div></div>`+
+    `<div class="box"><div class="num">${d.matched_count}/${d.total_rows}</div><div class="lbl">匹配课程</div></div>`+
+    `<div class="box"><div class="num">${d.unmatched_count}</div><div class="lbl">未匹配</div></div></div>`;
+  html += '<table><tr><th>模块</th><th>已修学分</th><th>要求</th></tr>';
+  d.modules.forEach(m=>{
+    html += `<tr><td>${escapeHtml(m.module)}</td><td>${m.earned}</td><td style="color:var(--muted)">${m.required==null?'待建档':m.required}</td></tr>`;
+  });
+  html += '</table>';
+  if(d.unmatched_count>0){
+    html += `<div style="margin-top:10px;color:var(--warn);font-size:12px">未匹配课程：${d.unmatched.map(u=>escapeHtml(u.name||u.code)).join('、')}</div>`;
+  }
+  if(d.warning){
+    html += `<div style="margin-top:10px;color:var(--warn);font-size:12px">${escapeHtml(d.warning)}</div>`;
+  }
+  if(d.source && d.source.url){
+    html += `<div style="margin-top:8px;color:var(--muted);font-size:11px">来源：${escapeHtml(d.source.title || d.source.url)}</div>`;
+  }
+  return html;
+}
+async function scrapeCredit(){
+  const grade = document.getElementById('gradeSel').value;
+  const box = document.getElementById('creditResult');
+  const btn = document.getElementById('scrapeBtn');
+  btn.style.opacity = '.5';
+  box.innerHTML = '<div class="empty">正在打开教务系统成绩查询页并读取…（首次约需数秒）</div>';
+  try{
+    let url = '/api/credit/scrape';
+    if(grade) url += '?grade=' + encodeURIComponent(grade);
+    const r = await fetch(url, {method:'POST'});
+    if(!r.ok){ const e=await r.text(); throw new Error(e); }
+    const d = await r.json();
+    box.innerHTML = renderCredit(d);
+  }catch(e){ box.innerHTML = '<div class="empty">抓取失败：'+escapeHtml(e.message)+'</div>'; }
+  finally{ btn.style.opacity = ''; }
+}
 async function analyzeCredit(){
   const f = document.getElementById('creditFile').files[0];
   if(!f) return;
@@ -171,22 +220,11 @@ async function analyzeCredit(){
     const r = await fetch('/api/credit/analyze', {method:'POST', body:fd});
     if(!r.ok){ const e=await r.text(); throw new Error(e); }
     const d = await r.json();
-    let html = '<div class="stat">'+
-      `<div class="box"><div class="num">${d.total_credit}</div><div class="lbl">已修总学分</div></div>`+
-      `<div class="box"><div class="num">${d.matched_count}/${d.total_rows}</div><div class="lbl">匹配课程</div></div>`+
-      `<div class="box"><div class="num">${d.unmatched_count}</div><div class="lbl">未匹配</div></div></div>`;
-    html += '<table><tr><th>模块</th><th>已修学分</th><th>要求</th></tr>';
-    d.modules.forEach(m=>{
-      html += `<tr><td>${escapeHtml(m.module)}</td><td>${m.earned}</td><td style="color:var(--muted)">${m.required==null?'待建档':m.required}</td></tr>`;
-    });
-    html += '</table>';
-    if(d.unmatched_count>0){
-      html += `<div style="margin-top:10px;color:var(--warn);font-size:12px">未匹配课程：${d.unmatched.map(u=>escapeHtml(u.name||u.code)).join('、')}</div>`;
-    }
-    box.innerHTML = html;
+    box.innerHTML = renderCredit(d);
   }catch(e){ box.innerHTML = '<div class="empty">分析失败：'+escapeHtml(e.message)+'</div>'; }
 }
 loadDocs();
+loadCreditConfig();
 </script>
 </body>
 </html>
