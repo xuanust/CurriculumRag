@@ -85,9 +85,9 @@ th{color:var(--muted); font-weight:500;}
     </div>
     <div class="card">
       <h3>📊 成绩学分分析</h3>
-      <label>上传成绩单（CSV/Excel，含「课程名称/课程号/学分」列）</label>
+      <label>上传成绩单（CSV / Excel / PDF / Word，含「课程名称/课程号/学分/成绩」列）</label>
       <div class="upload-btn" onclick="document.getElementById('creditFile').click()">点击上传成绩文件</div>
-      <input type="file" id="creditFile" accept=".csv,.xlsx,.xls" style="display:none" onchange="analyzeCredit()">
+      <input type="file" id="creditFile" accept=".csv,.xlsx,.xls,.pdf,.docx,.doc" style="display:none" onchange="analyzeCredit()">
       <div id="creditResult"><div class="empty">尚未上传成绩</div></div>
     </div>
     <div class="card">

@@ -17,6 +17,22 @@ from app.db.models import Chunk
 from app.modules.query.understanding import canonicalize
 
 
+# 成绩单表格列关键词（用于定位列）
+TRANSCRIPT_COLS = {
+    "name": ["课程名称", "课程名", "课程", "科目"],
+    "code": ["课程编号", "课程号", "编号", "课程编码"],
+    "credit": ["学分", "学分数"],
+    "score": ["成绩", "分数", "总评", "绩点", "等级"],
+}
+
+
+def _clean_cell(c) -> str:
+    """清理单元格：控制字符、换行、空白。"""
+    if c is None:
+        return ""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(c)).replace("\n", "").replace("\r", "").strip()
+
+
 @dataclass
 class TranscriptRow:
     name: str = ""
@@ -66,11 +82,121 @@ class CreditAnalyzer:
                 self.by_name[key] = info
 
     def parse_transcript(self, content: bytes, filename: str) -> list[TranscriptRow]:
-        """解析 CSV / Excel 成绩文件。"""
+        """解析成绩文件：CSV / Excel / PDF / Word。"""
         name = (filename or "").lower()
         if name.endswith((".xlsx", ".xls")):
             return self._parse_xlsx(content)
+        if name.endswith(".pdf"):
+            return self._parse_pdf_transcript(content)
+        if name.endswith((".docx", ".doc")):
+            return self._parse_docx_transcript(content)
         return self._parse_csv(content)
+
+    def _parse_pdf_transcript(self, content: bytes) -> list[TranscriptRow]:
+        import pdfplumber
+
+        rows: list[TranscriptRow] = []
+        with pdfplumber.open(io.BytesIO(content)) as pdf:
+            for page in pdf.pages:
+                for tbl in page.extract_tables():
+                    rows.extend(self._rows_from_table(tbl))
+                # 兜底：部分成绩单非表格，用文本行解析
+                if not rows:
+                    rows.extend(self._rows_from_text(page.extract_text() or ""))
+        return rows
+
+    def _parse_docx_transcript(self, content: bytes) -> list[TranscriptRow]:
+        import docx
+
+        doc = docx.Document(io.BytesIO(content))
+        rows: list[TranscriptRow] = []
+        for tbl in doc.tables:
+            raw = [[c.text.strip() for c in r.cells] for r in tbl.rows]
+            rows.extend(self._rows_from_table(raw))
+        return rows
+
+    def _rows_from_table(self, raw_table) -> list[TranscriptRow]:
+        table = [[_clean_cell(c) for c in row] for row in raw_table]
+        table = [r for r in table if any(r)]
+        if not table:
+            return []
+        header_idx = self._find_header_row(table)
+        if header_idx is None:
+            return []
+        headers = table[header_idx]
+        col_idx = self._locate_transcript_cols(headers)
+        if "name" not in col_idx:
+            return []
+        rows = []
+        for row in table[header_idx + 1 :]:
+            r = self._row_from_cells(headers, row, col_idx)
+            if r.name or r.code:
+                rows.append(r)
+        return rows
+
+    @staticmethod
+    def _find_header_row(table: list[list[str]]) -> int | None:
+        """定位表头行：含「课程名称/课程/学分」关键词。"""
+        for i, row in enumerate(table):
+            joined = "".join(row)
+            if ("课程" in joined or "科目" in joined) and ("学分" in joined or "成绩" in joined or "分数" in joined):
+                return i
+        # 退而求其次：含「课程名」或「学分」单独
+        for i, row in enumerate(table):
+            joined = "".join(row)
+            if "学分" in joined or "成绩" in joined or "分数" in joined:
+                return i
+        return None
+
+    @staticmethod
+    def _locate_transcript_cols(headers: list[str]) -> dict[str, int]:
+        idx: dict[str, int] = {}
+        for i, h in enumerate(headers):
+            for key, hints in TRANSCRIPT_COLS.items():
+                if key in idx:
+                    continue
+                if any(k in h for k in hints):
+                    idx[key] = i
+                    break
+        return idx
+
+    @staticmethod
+    def _row_from_cells(headers: list[str], cells: list[str], col_idx: dict) -> TranscriptRow:
+        def get(key):
+            i = col_idx.get(key)
+            return (cells[i].strip() if (i is not None and i < len(cells)) else "")
+
+        name = get("name")
+        code = get("code")
+        credit_s = get("credit")
+        score = get("score")
+
+        def to_float(s):
+            m = re.search(r"-?\d+(?:\.\d+)?", s or "")
+            return float(m.group()) if m else None
+
+        # 学分列可能混在名称后括号里（如"数据结构（4学分）"），兜底提取
+        if credit_s == "" and name:
+            m = re.search(r"(\d+(?:\.\d+)?)\s*学分", name)
+            if m:
+                credit_s = m.group(1)
+        return TranscriptRow(name=name, code=code, credit=to_float(credit_s), score=score,
+                             raw=dict(zip(headers, cells)))
+
+    @staticmethod
+    def _rows_from_text(text: str) -> list[TranscriptRow]:
+        """兜底：从纯文本按「课程名 + 数字」模式抽取（容错）。"""
+        rows: list[TranscriptRow] = []
+        for line in (text or "").splitlines():
+            line = _clean_cell(line).strip()
+            if not line or len(line) > 40:
+                continue
+            # 形如「课程名 3 85」或「课程名 3.0 85 优秀」
+            m = re.match(r"^([\u4e00-\u9fffA-Za-z（）()·\- ]{2,20}?)\s+(\d+(?:\.\d+)?)\s*(\S*)$", line)
+            if m:
+                name, credit, score = m.group(1).strip(), m.group(2), m.group(3)
+                rows.append(TranscriptRow(name=name, credit=float(credit) if credit else None, score=score))
+        return rows
 
     def _parse_csv(self, content: bytes) -> list[TranscriptRow]:
         # 尝试 UTF-8，失败则 GBK
