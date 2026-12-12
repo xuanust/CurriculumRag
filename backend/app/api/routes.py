@@ -36,8 +36,11 @@ def health():
 
 @router.post("/chat")
 def chat(req: ChatQueryRequest, s=Depends(_db)):
+    import uuid
+
     pipeline = QAPipeline(s)
-    result = pipeline.answer(req.question, req.session_key, req.grade)
+    session_key = req.session_key or uuid.uuid4().hex
+    result = pipeline.answer(req.question, session_key, req.grade)
     return {
         "status": result.status,
         "text": result.text,
@@ -46,6 +49,7 @@ def chat(req: ChatQueryRequest, s=Depends(_db)):
         "intent": result.intent,
         "grade": result.grade,
         "degraded": result.degraded,
+        "session_key": session_key,
     }
 
 
@@ -97,3 +101,21 @@ def admin_ingest(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"解析失败: {e}")
     return {"document_id": doc_id, "doc_code": doc_code, "status": "parsed"}
+
+
+@router.post("/credit/analyze")
+def credit_analyze(
+    file: UploadFile = File(...),
+    grade: int | None = None,
+    s=Depends(_db),
+):
+    """上传成绩文件（CSV/Excel），返回按模块归集的学分汇总。"""
+    from app.modules.credit.analyzer import CreditAnalyzer
+
+    content = file.file.read()
+    analyzer = CreditAnalyzer(s)
+    try:
+        result = analyzer.analyze(content, file.filename or "", grade)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"成绩文件解析失败: {e}")
+    return result

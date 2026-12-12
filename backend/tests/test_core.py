@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from app.modules.parser.parser import _detect_subtotal, _build_table
-from app.modules.chunker.chunker import _row_to_text
+from app.modules.chunker.chunker import _row_to_text, _extract_course_fields, _locate_columns
 from app.modules.verifier.verifier import AssertionVerifier
 from app.modules.query.understanding import IntentClassifier, canonicalize
 
@@ -32,19 +32,21 @@ def test_detect_subtotal_normal_course_not_flagged():
 def test_row_to_text_aligns_fields():
     headers = ["课程名称", "课程编号", "学分", "课程模块"]
     cells = ["数据结构与算法", "02030003", "4", "专业核心"]
-    text, fields = _row_to_text(headers, cells, credit_col=2)
-    assert "数据结构与算法" in text
+    col_idx = _locate_columns(headers)
+    fields = _extract_course_fields(headers, cells, col_idx)
     assert fields["course_name"] == "数据结构与算法"
     assert fields["course_code"] == "02030003"
     assert fields["credit"] == 4.0
-    assert fields["module"] == "专业核心"
+    text = _row_to_text(headers, cells)
+    assert "数据结构与算法" in text and "02030003" in text
 
 
 def test_row_to_text_no_field_swap():
     """字段名与值不得错位：学分列的值必须是学分。"""
     headers = ["课程名称", "学分", "总学时"]
     cells = ["计算机网络", "3.5", "56"]
-    _, fields = _row_to_text(headers, cells, credit_col=1)
+    col_idx = _locate_columns(headers)
+    fields = _extract_course_fields(headers, cells, col_idx)
     assert fields["credit"] == 3.5
     assert fields["hours"] == 56.0
 

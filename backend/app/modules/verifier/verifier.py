@@ -24,10 +24,12 @@ class Verdict:
 
 
 def _numbers(text: str) -> list[tuple[str, float]]:
-    """返回 [(原始串, 浮点值)]，用于比较与回显。"""
+    """返回 [(原始串, 浮点值)]，用于比较与回显。跳过年份（19xx/20xx）。"""
     out: list[tuple[str, float]] = []
     for m in re.finditer(r"\d+(?:\.\d+)?", text or ""):
         raw = m.group()
+        if re.fullmatch(r"(?:19|20)\d{2}", raw):
+            continue  # 年份/年级不作为需核对的事实数字
         try:
             out.append((raw, float(raw)))
         except ValueError:

@@ -7,7 +7,16 @@ from pathlib import Path
 
 from app.db.models import Block, Chunk, Document
 from app.modules.chunker.chunker import chunk_blocks
-from app.modules.parser.parser import parse_document, sha256_file
+from app.modules.parser.parser import parse_document
+from app.modules.parser.legacy_repair import is_legacy_document
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def ingest_file(
@@ -18,11 +27,23 @@ def ingest_file(
     major: str,
     grade: int,
     doc_type: str = "plan",
+    legacy: bool | None = None,
 ) -> int:
-    """解析并入库，返回 document_id。"""
-    blocks, page_count = parse_document(file_path)
+    """解析并入库，返回 document_id。同 doc_code 重复入库时先清理旧数据。"""
+    if legacy is None:
+        legacy = is_legacy_document(doc_code, Path(file_path).name)
+
+    blocks, page_count = parse_document(file_path, legacy)
     file_sha = sha256_file(file_path)
     total_chars = sum(len(b.text_plain) for b in blocks)
+
+    # 幂等：删除旧记录
+    old = s.query(Document).filter(Document.doc_code == doc_code).first()
+    if old:
+        s.query(Chunk).filter(Chunk.document_id == old.id).delete()
+        s.query(Block).filter(Block.document_id == old.id).delete()
+        s.delete(old)
+        s.flush()
 
     doc = Document(
         doc_code=doc_code, title=title, major=major, grade=grade,
@@ -57,12 +78,13 @@ def ingest_file(
     for ci, c in enumerate(chunks):
         block = _find_block(block_rows, c)
         ch = Chunk(
-            block_id=block.id if block else block_rows[0].id,
+            block_id=block.id if block else (block_rows[0].id if block_rows else None),
             document_id=doc.id, chunk_type=c["chunk_type"],
-            seq_in_block=c.get("seq_in_block", ci), text=c["text"],
+            seq_in_block=ci, text=c["text"],
             structured_json=c["structured_json"], grade=c["grade"], doc_code=c["doc_code"],
             page_no=c["page_no"], row_no=c["row_no"], table_no=c["table_no"],
-            course_code=c["course_code"], is_subtotal=c["is_subtotal"],
+            course_code=c["course_code"], module_code=c.get("module_code"),
+            is_subtotal=c["is_subtotal"],
             has_inherited=c["has_inherited"],
             chunk_hash=hashlib.sha1(c["text"].encode()).hexdigest(),
         )
@@ -73,7 +95,6 @@ def ingest_file(
 
 
 def _find_block(block_rows: list[Block], chunk: dict) -> Block | None:
-    # 按 table_no 或顺序粗略匹配
     table_no = chunk.get("table_no")
     if table_no:
         for b in block_rows:

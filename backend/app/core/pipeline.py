@@ -81,7 +81,8 @@ class QAPipeline:
         if not verdict.passed:
             page_hint = f"第{hits[0].page_no}页" if hits else "原文"
             msg = REFUSAL_MESSAGES["R_UNSUPPORTED_NUMBER"].format(page_hint=page_hint)
-            self._persist(session, question, ans, intent.intent, "refused", "R_UNSUPPORTED_NUMBER", gen.citations)
+            refs = [c.__dict__ for c in gen.citations]
+            self._persist(session, question, ans, intent.intent, "refused", "R_UNSUPPORTED_NUMBER", refs)
             return PipelineResult(status="refused", text=msg, refusal_code="R_UNSUPPORTED_NUMBER",
                                  intent=intent.intent, grade=intent.grade)
 

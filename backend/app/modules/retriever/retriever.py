@@ -37,6 +37,16 @@ def tokenize(text: str) -> list[str]:
     return toks
 
 
+# chunk_type 权重：结构化课程表行 > 表头 > 正文 > 句子/普通表
+CHUNK_TYPE_WEIGHT = {
+    "table_row": 2.5,
+    "table_header": 1.5,
+    "prose": 1.0,
+    "clause": 0.7,
+    "table_note": 0.7,
+}
+
+
 class HybridRetriever:
     def __init__(self, db_session, grade: int | None = None) -> None:
         self.s = db_session
@@ -59,12 +69,17 @@ class HybridRetriever:
             return []
         toks = tokenize(query)
         scores = self._bm25.get_scores(toks)
-        ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
+        # 按 chunk_type 加权：结构化课程行优先
+        weighted = []
+        for i, c in enumerate(self._index):
+            w = CHUNK_TYPE_WEIGHT.get(c.chunk_type, 1.0)
+            weighted.append(scores[i] * w)
+        ranked = sorted(range(len(weighted)), key=lambda i: weighted[i], reverse=True)[:top_k]
         hits: list[Hit] = []
         for i in ranked:
             c = self._index[i]
             hits.append(Hit(
-                chunk_id=c.id, score=float(scores[i]), text=c.text, grade=c.grade,
+                chunk_id=c.id, score=float(weighted[i]), text=c.text, grade=c.grade,
                 doc_code=c.doc_code, chunk_type=c.chunk_type, page_no=c.page_no,
                 table_no=c.table_no, row_no=c.row_no, course_code=c.course_code,
                 is_subtotal=bool(c.is_subtotal), structured_json=c.structured_json,
