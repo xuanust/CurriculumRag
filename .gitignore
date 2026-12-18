@@ -19,11 +19,20 @@ htmlcov/
 
 # ---- 数据与向量库（按需放开） ----
 data/
+backend/data/
 models/
 *.faiss
 *.index
 *.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.pkl
 chroma/
+
+# ---- 前端 / 日志 ----
+node_modules/
+uvicorn.*.log
 
 # ---- 环境变量 / 密钥 ----
 .env

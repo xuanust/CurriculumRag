@@ -1,287 +1,1175 @@
-"""解析器：PDF/DOCX → blocks（正文层级 + 表格结构化 + 小计行识别 + 模块追踪）。
-
-MVP 关键能力：
-- 2020 版乱码 PDF 的数字修复（legacy_repair）；
-- 课程表字段识别（课程名称/编码/学分/学时/学期/模块）；
-- 小计行识别（漏标即 P0）；
-- 模块追踪（"5.1 公共基础模块课程"等标题 → 表格行归属）。
-"""
+"""PDF and DOCX curriculum parser with spatial Y-order interleaving, R1-R4 table rules, and CMap repair."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.modules.parser.legacy_repair import repair_digits, repair_text
+from rapidfuzz import fuzz
 
-SUBTOTAL_KEYWORDS = ["小计", "合计", "总计", "合 计", "小 计", "总 计", "共计"]
+from app.modules.parser.cmap_repair import repair_pdfplumber_page
+from app.modules.parser.rules import ParserProfile, load_parser_profile
 
-# 课程表表头关键词（用于列定位；按优先级，先精确后包含）
-COL_HINTS = {
-    "course_name": ["课程名称", "课程名"],
-    "course_code": ["课程编码", "课程编号", "课程号"],
-    "credit": ["学分"],
-    "theo_hours": ["理论学时"],
-    "prac_hours": ["实践", "实验", "课外"],
-    "hours": ["总学时"],
-    "semester": ["修读学期", "开课学期"],
-    "remark": ["备注"],
-}
+_CONTROL_SPACE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]+")
+_MULTI_SPACE_RE = re.compile(r"[ \t\u3000]+")
+_COURSE_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 
-# 模块标题：必须 "5.x" 或 "5.x.y" 编号开头（避免误匹配表格行与"5 章节名"）
-MODULE_TITLE_RE = re.compile(r"^5\.\d+(?:\.\d+)*\s*([\u4e00-\u9fff（(].*)$")
-# 方向课标题（无编号，如"国产软件开发方向"）
-DIRECTION_RE = re.compile(r"^(.{2,20}?(?:方向|课组|选修课组))\s*$")
-
-# 2020 版（legacy）模块标题关键词：纯汉字，数字乱码
-LEGACY_MODULE_KEYS = [
-    "公共基础课程", "通识教育课程", "专业类平台课", "专业核心课",
-    "个性选修课", "创新创业教育课程", "公共基础课",
-]
-
-HEADING_PATTERNS = [
-    (1, re.compile(r"^第[一二三四五六七八九十]+[章节篇部分]\s*")),
-    (2, re.compile(r"^[一二三四五六七八九十]+、")),
-    (3, re.compile(r"^\d+(\.\d+)*\s*[\u4e00-\u9fff]")),
-]
+# Heading regexes (§3.2.2 + 2020/2024 numbered headings like 5.3.1 / 1.2)
+_L1_CN_RE = re.compile(r"^([一二三四五六七八九十]+)\s*、\s*(.+)$")
+_L1_NUM_RE = re.compile(r"^(\d{1,2})\s+([^\d\s].+)$")
+_L2_CN_RE = re.compile(r"^[（(]([一二三四五六七八九十]+)[）)]\s*(.+)$")
+_L2_NUM_RE = re.compile(r"^(\d{1,2}\.\d{1,2})\s*(.+)$")
+_L3_NUM_RE = re.compile(r"^(\d{1,2}\.\d{1,2}\.\d{1,2})\s*(.+)$")
+_L3_ITEM_RE = re.compile(r"^(\d{1,2})[\.、]\s*(.+)$")
+_TABLE_TITLE_RE = re.compile(r"^[（(]?表\s*(\d+(?:-\d+)?)[）)]?\s*[：:．.]?\s*(.+)$")
 
 
 @dataclass
-class ParsedRow:
-    cells: list[str]
-    page_no: int
-    is_subtotal: bool = False
+class IssueDraft:
+    page_no: int | None
+    table_no: str | None
+    issue_type: str
+    severity: str = "medium"
+    raw_snippet: str = ""
+    detail: str = ""
+    block_order_index: int | None = None
 
 
 @dataclass
-class ParsedTable:
-    table_no: str
-    headers: list[str] = field(default_factory=list)
-    rows: list[ParsedRow] = field(default_factory=list)
-    credit_col: int | None = None
-    is_course_table: bool = False
+class BlockDraft:
+    block_type: str  # section | table | clause_group
+    block_no: str | None
+    heading: str
+    path: str
+    depth: int
+    page_start: int
+    page_end: int
+    order_index: int
+    text_plain: str
+    structured_json: dict[str, Any] | None = None
+    char_start: int | None = None
+    char_end: int | None = None
+    module_code: str | None = None
 
 
 @dataclass
-class ParsedBlock:
-    block_type: str  # section/table/prose
-    heading: str = ""
-    path: str = ""
-    depth: int = 1
-    module: str = ""
-    page_start: int = 1
-    page_end: int = 1
-    text_plain: str = ""
-    table: ParsedTable | None = None
+class ParseResult:
+    blocks: list[BlockDraft] = field(default_factory=list)
+    issues: list[IssueDraft] = field(default_factory=list)
+    page_count: int = 0
+    char_count: int = 0
+    stats: dict[str, Any] = field(default_factory=dict)
 
 
-def _clean(text: str) -> str:
-    """清理 PDF 提取文本中的控制字符（退格 \x08 等）。"""
-    import re as _re
-
-    return _re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text or "")
-
-
-def _clean_module(name: str) -> str:
-    """清理模块名：去冒号、去括号内容（如"专业核心课（必修）"→"专业核心课"）。"""
-    import re as _re
-
-    name = _re.sub(r"[（(][^）)]*[）)]?", "", name or "")
-    return name.strip("：: ").strip()
+def _clean_text(text: str | None) -> str:
+    if not text:
+        return ""
+    s = _CONTROL_SPACE_RE.sub(" ", text)
+    lines = [_MULTI_SPACE_RE.sub(" ", ln).strip() for ln in s.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
 
 
-def parse_document(path: str, legacy: bool = False) -> tuple[list[ParsedBlock], int]:
-    ext = Path(path).suffix.lower()
-    if ext == ".pdf":
-        return _parse_pdf(path, legacy)
-    if ext in (".docx", ".doc"):
-        return _parse_docx(path, legacy)
-    raise ValueError(f"不支持的文件类型: {ext}")
+def _is_cjk_join_char(ch: str) -> bool:
+    return ("\u4e00" <= ch <= "\u9fff") or ch in ("（", "）", "、", "：", "《", "》")
 
 
-# ---------- PDF ----------
-
-def _parse_pdf(path: str, legacy: bool) -> tuple[list[ParsedBlock], int]:
-    import pdfplumber
-
-    blocks: list[ParsedBlock] = []
-    current_module = ""
-    path_stack: list[tuple[int, str]] = []
-
-    with pdfplumber.open(path) as pdf:
-        for page_no, page in enumerate(pdf.pages, start=1):
-            # 先处理文本（识别模块标题，更新 current_module），再处理表格（归属正确模块）
-            text = page.extract_text() or ""
-            for line in text.splitlines():
-                line = _clean(repair_text(line) if legacy else line).strip()
-                if not line:
-                    continue
-                # 模块标题追踪
-                m = MODULE_TITLE_RE.match(line)
-                if m:
-                    current_module = _clean_module(m.group(1))
-                    while path_stack and path_stack[-1][0] >= 2:
-                        path_stack.pop()
-                    path_stack.append((2, current_module))
-                    blocks.append(ParsedBlock("section", heading=line, depth=2,
-                                              module=current_module, page_start=page_no, page_end=page_no))
-                    continue
-                if DIRECTION_RE.match(line) and len(line) <= 20 and "方向" in line:
-                    current_module = line
-                    blocks.append(ParsedBlock("section", heading=line, depth=3,
-                                              module=current_module, page_start=page_no, page_end=page_no))
-                    continue
-                # legacy 模块标题（纯汉字关键词）
-                if legacy and len(line) <= 30:
-                    for key in LEGACY_MODULE_KEYS:
-                        if key in line:
-                            current_module = key
-                            blocks.append(ParsedBlock("section", heading=line, depth=2,
-                                                      module=current_module, page_start=page_no, page_end=page_no))
-                            break
-                if _is_heading(line):
-                    d = _heading_depth(line)
-                    blocks.append(ParsedBlock("section", heading=line, depth=d,
-                                              module=current_module, page_start=page_no, page_end=page_no))
-                else:
-                    blocks.append(ParsedBlock("prose", text_plain=line, module=current_module,
-                                              page_start=page_no, page_end=page_no))
-            # 再处理表格
-            tables = page.extract_tables()
-            for ti, tbl in enumerate(tables, start=1):
-                pt = _build_table(tbl, page_no, f"p{page_no}t{ti}", legacy)
-                if not pt.is_course_table and not pt.rows:
-                    continue
-                blocks.append(ParsedBlock(
-                    "table", heading=pt.headers[0] if pt.headers else "",
-                    module=current_module, page_start=page_no, page_end=page_no,
-                    table=pt, text_plain=_table_plain(pt),
-                ))
-        page_count = len(pdf.pages)
-    return blocks, page_count
-
-
-# ---------- DOCX ----------
-
-def _parse_docx(path: str, legacy: bool) -> tuple[list[ParsedBlock], int]:
-    import docx
-
-    doc = docx.Document(path)
-    blocks: list[ParsedBlock] = []
-    current_module = ""
-    for para in doc.paragraphs:
-        t = para.text.strip()
-        if not t:
-            continue
-        m = MODULE_TITLE_RE.match(t)
-        if m:
-            current_module = _clean_module(m.group(1))
-            blocks.append(ParsedBlock("section", heading=t, depth=2, module=current_module))
-            continue
-        if _is_heading(t):
-            blocks.append(ParsedBlock("section", heading=t, depth=_heading_depth(t), module=current_module))
+def _clean_cell(text: str | None) -> str:
+    if not text:
+        return ""
+    s = _CONTROL_SPACE_RE.sub(" ", text)
+    s = _MULTI_SPACE_RE.sub(" ", s.replace("\r", "\n"))
+    parts = [p.strip() for p in s.split("\n") if p.strip()]
+    if not parts:
+        return ""
+    out = parts[0]
+    for nxt in parts[1:]:
+        if (_is_cjk_join_char(out[-1]) and _is_cjk_join_char(nxt[0])) or (
+            len(out) <= 2 and len(nxt) <= 2
+        ):
+            out += nxt
         else:
-            blocks.append(ParsedBlock("prose", text_plain=t, module=current_module))
-    for ti, tbl in enumerate(doc.tables, start=1):
-        rows = [[c.text.strip() for c in r.cells] for r in tbl.rows]
-        pt = _build_table(rows, 1, f"t{ti}", legacy)
-        blocks.append(ParsedBlock("table", module=current_module, table=pt, text_plain=_table_plain(pt)))
-    return blocks, 1
+            out += " " + nxt
+    return out.strip()
 
 
-# ---------- 表格处理 ----------
-
-def _build_table(raw_rows: list[list[str]], page_no: int, table_no: str, legacy: bool) -> ParsedTable:
-    if legacy:
-        raw_rows = [[repair_digits(c) for c in r] for r in raw_rows]
-    # 去空行、None，清理控制字符
-    rows = [[_clean(c or "").strip() for c in r] for r in raw_rows]
-    rows = [r for r in rows if any(r)]
-    if not rows:
-        return ParsedTable(table_no=table_no)
-
-    # 表头：取前 1-2 行，合并换行
-    headers = _normalize_headers(rows[0])
-    header_count = 1
-    if len(rows) >= 2 and _looks_like_second_header(rows[1], headers):
-        headers = _merge_headers(headers, _normalize_headers(rows[1]))
-        header_count = 2
-
-    is_course = any("课程名称" in h or h == "课程名" for h in headers) and any(
-        "学分" in h for h in headers
-    )
-    credit_col = None
-    for i, h in enumerate(headers):
-        if any(k in h for k in COL_HINTS["credit"]):
-            credit_col = i
-            break
-
-    parsed_rows = []
-    for r in rows[header_count:]:
-        cells = list(r) + [""] * (len(headers) - len(r))
-        cells = cells[: len(headers)]
-        is_sub = _detect_subtotal(cells)
-        parsed_rows.append(ParsedRow(cells=cells, page_no=page_no, is_subtotal=is_sub))
-
-    return ParsedTable(table_no=table_no, headers=headers, rows=parsed_rows,
-                       credit_col=credit_col, is_course_table=is_course)
-
-
-def _normalize_headers(row: list[str]) -> list[str]:
-    out = []
-    for c in row:
-        s = (c or "").replace("\n", "").replace(" ", "").strip()
-        if s:
-            out.append(s)
-    return out
-
-
-def _looks_like_second_header(row: list[str], headers: list[str]) -> bool:
-    row_s = [c.replace("\n", "").strip() for c in row if c and c.strip()]
-    if not row_s:
+def _is_numeric_like(val: str) -> bool:
+    s = val.strip().replace("%", "").replace("周", "")
+    if not s:
         return False
-    joined = "".join(row_s)
-    return any(k in joined for k in ["理论", "实践", "实验", "课外", "学时"])
+    return bool(re.fullmatch(r"[+-]?\d+(?:\.\d+)?(?:\+\d+(?:\.\d+)?)?", s))
 
 
-def _merge_headers(h1: list[str], h2: list[str]) -> list[str]:
-    merged = []
-    for i in range(max(len(h1), len(h2))):
-        a = h1[i] if i < len(h1) else ""
-        b = h2[i] if i < len(h2) else ""
-        merged.append((a + b) if (a and b and b not in a) else (a or b))
-    return merged
+def _is_subtotal_row(cells_list: list[str], subtotal_keywords: list[str]) -> bool:
+    joined = "".join(c.replace(" ", "") for c in cells_list[:4])
+    return any(kw.replace(" ", "") in joined for kw in subtotal_keywords)
 
 
-def _detect_subtotal(row: list[str]) -> bool:
-    for c in row:
-        for kw in SUBTOTAL_KEYWORDS:
-            if kw in c:
-                return True
-    return False
+def _is_banner_row(cells_list: list[str]) -> str | None:
+    non_empty = [c.strip() for c in cells_list if c and c.strip()]
+    if len(non_empty) == 1 and len(non_empty[0]) >= 3 and not _is_numeric_like(non_empty[0]):
+        return non_empty[0]
+    return None
 
 
-def _table_plain(pt: ParsedTable) -> str:
-    head = " | ".join(pt.headers)
-    body = "\n".join(" | ".join(r.cells) for r in pt.rows)
-    return head + "\n" + body
+def _normalize_header_name(name: str, field_alias: dict[str, str]) -> str:
+    s = re.sub(r"\s+", "", name.strip())
+    if s in field_alias:
+        return field_alias[s]
+    if name.strip() in field_alias:
+        return field_alias[name.strip()]
+    # Partial normalization
+    for k, v in field_alias.items():
+        if s == re.sub(r"\s+", "", k):
+            return v
+    return name.strip() or "列"
 
 
-def _is_heading(line: str) -> bool:
-    if len(line) > 40:
-        return False
-    for _, pat in HEADING_PATTERNS:
-        if pat.match(line):
-            return True
-    if len(line) <= 18 and not re.search(r"[。；，、：]$", line):
-        if re.search(r"(体系|方案|要求|结构|安排|说明|原则|课程|模块|目标|条件)", line):
-            return True
-    return False
+def _infer_module_from_heading(
+    heading: str, module_map: dict[str, str]
+) -> str | None:
+    # Strip trailing parenthetical requirements like "（选修10学分）"
+    clean = re.sub(r"[（(].*?[）)]", "", heading).strip()
+    for kw, mod_name in module_map.items():
+        if kw in clean:
+            return mod_name
+    return None
 
 
-def _heading_depth(line: str) -> int:
-    for depth, pat in HEADING_PATTERNS:
-        if pat.match(line):
-            return depth
-    return 1
+class Parser:
+    """Structure-aware parser for PDF and DOCX curriculum documents."""
+
+    def parse_document(
+        self,
+        file_path: Path | str,
+        doc_code: str,
+        profile: ParserProfile | None = None,
+    ) -> ParseResult:
+        path = Path(file_path)
+        prof = profile or load_parser_profile(doc_code)
+        ext = path.suffix.lower()
+        if ext == ".pdf":
+            return self._parse_pdf(path, prof)
+        if ext == ".docx":
+            return self._parse_docx(path, prof)
+        raise ValueError(f"Unsupported file extension: {ext}")
+
+    # ------------------------------------------------------------------
+    # PDF Parsing
+    # ------------------------------------------------------------------
+    def _parse_pdf(self, path: Path, profile: ParserProfile) -> ParseResult:
+        import pdfplumber  # lazy import to keep runtime memory low
+        import pymupdf
+
+        blocks: list[BlockDraft] = []
+        issues: list[IssueDraft] = []
+        ignore_res = [re.compile(pat) for pat in profile.ignore_line_patterns]
+
+        fitz_doc = pymupdf.open(str(path))
+        total_pages = len(fitz_doc)
+
+        if profile.page_range and len(profile.page_range) == 2:
+            p_start = max(1, int(profile.page_range[0]))
+            p_end = min(total_pages, int(profile.page_range[1]))
+        else:
+            p_start, p_end = 1, total_pages
+
+        full_text_chunks: list[str] = []
+        full_char_cursor = 0
+
+        # Heading & module state across pages
+        l1, l2, l3 = "", "", ""
+        current_module: str | None = None
+        excluded_section = False
+        excluded_section_level = 0
+        pending_section_lines: list[str] = []
+        pending_section_page_start: int | None = None
+        pending_section_page_end: int | None = None
+        last_table_block: BlockDraft | None = None
+        last_table_bottom_ratio: float = 0.0
+        last_table_header_names: list[str] | None = None
+        table_counter = 0
+
+        def current_path() -> str:
+            parts = [p for p in (l1, l2, l3) if p]
+            return " > ".join(parts) if parts else "正文"
+
+        def flush_section() -> None:
+            nonlocal pending_section_lines, pending_section_page_start, pending_section_page_end
+            nonlocal full_char_cursor
+            if not pending_section_lines:
+                return
+            text = "\n".join(pending_section_lines).strip()
+            if not text:
+                pending_section_lines = []
+                return
+            heading = l3 or l2 or l1 or "正文"
+            depth = len([p for p in (l1, l2, l3) if p]) or 1
+            c_start = full_char_cursor
+            full_text_chunks.append(text)
+            full_char_cursor += len(text) + 1
+            c_end = full_char_cursor - 1
+            btype = "clause_group" if len(pending_section_lines) >= 2 else "section"
+            blocks.append(
+                BlockDraft(
+                    block_type=btype,
+                    block_no=None,
+                    heading=heading,
+                    path=current_path(),
+                    depth=depth,
+                    page_start=pending_section_page_start or p_start,
+                    page_end=pending_section_page_end or p_start,
+                    order_index=len(blocks),
+                    text_plain=text,
+                    structured_json=None,
+                    char_start=c_start,
+                    char_end=c_end,
+                    module_code=current_module,
+                )
+            )
+            pending_section_lines = []
+            pending_section_page_start = None
+            pending_section_page_end = None
+
+        total_extracted_chars = 0
+        with pdfplumber.open(str(path)) as pdf:
+            for pno in range(p_start, p_end + 1):
+                page = pdf.pages[pno - 1]
+                if profile.cmap_repair:
+                    repair_pdfplumber_page(page)
+
+                raw_page_text = page.extract_text() or ""
+                total_extracted_chars += len(raw_page_text.strip())
+
+                # PyMuPDF font-size hints for 3-way heading vote
+                fitz_sizes = self._extract_fitz_line_sizes(fitz_doc[pno - 1])
+                median_size = fitz_sizes.get("_median", 10.5)
+
+                # Find tables via pdfplumber
+                table_objs = page.find_tables(
+                    table_settings={"vertical_strategy": profile.table_detect_strategy, "horizontal_strategy": profile.table_detect_strategy}
+                )
+                # Fallback to PyMuPDF find_tables if pdfplumber missed bordered tables
+                fitz_tables_cache: list[Any] | None = None
+
+                table_bboxes = [t.bbox for t in table_objs]
+                # Extract non-table text lines with Y coordinates
+                body_lines = self._extract_non_table_lines(page, table_bboxes, ignore_res)
+
+                # Build unified vertical stream of ('line', y0, text) and ('table', y0, tbl_obj, idx)
+                events: list[tuple[str, float, Any]] = []
+                for y0, line_text in body_lines:
+                    events.append(("line", y0, line_text))
+                for ti, tobj in enumerate(table_objs):
+                    events.append(("table", float(tobj.bbox[1]), (ti, tobj)))
+                events.sort(key=lambda e: e[1])
+
+                for kind, _y0, payload in events:
+                    if kind == "line":
+                        line = _clean_text(payload)
+                        if not line:
+                            continue
+
+                        # Check footnote attachment to immediate previous table on same/prev page
+                        if last_table_block is not None and any(
+                            line.startswith(pfx) for pfx in profile.footnote_prefixes
+                        ):
+                            tbl_json = last_table_block.structured_json or {}
+                            tbl_meta = tbl_json.setdefault("table", {})
+                            footnotes = tbl_meta.setdefault("footnotes", [])
+                            footnotes.append(line)
+                            last_table_block.text_plain += f"\n{line}"
+                            continue
+
+                        # Heading classification (3-way vote: regex + font size + indent)
+                        h_level, h_no, h_title, ambiguous = self._classify_heading(
+                            line, fitz_sizes, median_size
+                        )
+                        if h_level > 0:
+                            flush_section()
+                            last_table_block = None
+                            if h_level <= 2:
+                                last_table_header_names = None
+                            if ambiguous:
+                                issues.append(
+                                    IssueDraft(
+                                        page_no=pno,
+                                        table_no=None,
+                                        issue_type="heading_ambiguous",
+                                        severity="low",
+                                        raw_snippet=line[:120],
+                                        detail=f"层级判定存在字号/正则冲突: L{h_level} {line[:60]}",
+                                    )
+                                )
+                            # Check section exclusion (e.g. 网络空间安全专业核心课)
+                            if any(ex in line for ex in profile.exclude_sections):
+                                excluded_section = True
+                                excluded_section_level = h_level
+                                continue
+                            # Exit excluded section when reaching a sibling/parent heading not excluded
+                            if excluded_section and (
+                                h_level <= excluded_section_level
+                                or "软件工程" in line
+                                or "创新创业" in line
+                            ):
+                                excluded_section = False
+                                excluded_section_level = 0
+                            if excluded_section:
+                                continue
+
+                            if h_level == 1:
+                                l1, l2, l3 = line, "", ""
+                                current_module = _infer_module_from_heading(
+                                    line, profile.module_heading_map
+                                )
+                            elif h_level == 2:
+                                l2, l3 = line, ""
+                                inferred_mod = _infer_module_from_heading(
+                                    line, profile.module_heading_map
+                                )
+                                if inferred_mod:
+                                    current_module = inferred_mod
+                            else:
+                                l3 = line
+                                inferred_mod = _infer_module_from_heading(
+                                    line, profile.module_heading_map
+                                )
+                                if inferred_mod:
+                                    current_module = inferred_mod
+                            if "矩阵" in line:
+                                current_module = None
+
+                            pending_section_lines = [line]
+                            pending_section_page_start = pno
+                            pending_section_page_end = pno
+                            continue
+
+                        if excluded_section:
+                            continue
+
+                        # Check if a standalone line resets exclusion or updates module
+                        if "创新创业教育课程" in line:
+                            excluded_section = False
+                            inferred_mod = _infer_module_from_heading(
+                                line, profile.module_heading_map
+                            )
+                            if inferred_mod:
+                                current_module = inferred_mod
+
+                        if pending_section_page_start is None:
+                            pending_section_page_start = pno
+                        pending_section_page_end = pno
+                        pending_section_lines.append(line)
+
+                    else:
+                        # Table event
+                        if excluded_section:
+                            last_table_block = None
+                            continue
+
+                        ti, tobj = payload
+                        raw_grid = tobj.extract() or []
+                        if len(raw_grid) < profile.min_table_rows or (
+                            raw_grid and len(raw_grid[0]) < profile.min_table_cols
+                        ):
+                            continue
+
+                        # Check if R1/R2 yields issues; if so, try PyMuPDF find_tables() fallback
+                        parsed_tbl, tbl_issues = self._process_table_grid(
+                            raw_grid=raw_grid,
+                            tobj=tobj,
+                            page=page,
+                            pno=pno,
+                            profile=profile,
+                            current_module=current_module,
+                            inherited_header_names=last_table_header_names,
+                        )
+                        if any(
+                            iss.issue_type in ("col_mismatch", "credit_not_numeric")
+                            for iss in tbl_issues
+                        ):
+                            if fitz_tables_cache is None:
+                                try:
+                                    fitz_tables_cache = list(
+                                        fitz_doc[pno - 1].find_tables()
+                                    )
+                                except Exception:
+                                    fitz_tables_cache = []
+                            if ti < len(fitz_tables_cache):
+                                alt_grid = fitz_tables_cache[ti].extract() or []
+                                if alt_grid and not profile.cmap_repair:
+                                    alt_tbl, alt_issues = self._process_table_grid(
+                                        raw_grid=alt_grid,
+                                        tobj=None,
+                                        page=page,
+                                        pno=pno,
+                                        profile=profile,
+                                        current_module=current_module,
+                                        inherited_header_names=last_table_header_names,
+                                    )
+                                    if len(alt_issues) < len(tbl_issues):
+                                        parsed_tbl, tbl_issues = alt_tbl, alt_issues
+
+                        # Skip graduation requirement matrices for cleaner SE knowledge base?
+                        # Wait: keep matrices as structured tables too, just extract_courses skips them.
+                        flush_section()
+
+                        header_names = [h["name"] for h in parsed_tbl["header"]]
+                        # R3 cross-page continuation stitching (2-of-3 signals)
+                        can_stitch = False
+                        if last_table_block is not None and last_table_block.structured_json:
+                            prev_tbl = last_table_block.structured_json["table"]
+                            prev_names = [h["name"] for h in prev_tbl["header"]]
+                            sig1 = len(prev_names) == len(header_names)
+                            sig2 = (
+                                fuzz.token_set_ratio(
+                                    " ".join(prev_names), " ".join(header_names)
+                                )
+                                >= 90
+                            )
+                            page_txt_top = " ".join(
+                                lt for _, lt in body_lines[:3]
+                            )
+                            sig3 = (
+                                any(kw in page_txt_top for kw in profile.continuation_keywords)
+                                or last_table_bottom_ratio
+                                >= profile.continuation_bottom_ratio
+                            )
+                            if (
+                                (int(sig1) + int(sig2) + int(sig3)) >= 2
+                                and (
+                                    pno == last_table_block.page_end + 1
+                                    or (
+                                        pno == last_table_block.page_end
+                                        and parsed_tbl.get("repeated_header_banner") is False
+                                    )
+                                )
+                            ):
+                                can_stitch = True
+                            elif sig1 and sig2 and pno - last_table_block.page_end == 1:
+                                # Same column count & headers on consecutive page without continuation signal
+                                # Note: if header repeated, still stitch if it's clearly same course table, else log
+                                if parsed_tbl.get("repeated_header_banner") is False and (
+                                    "课程编码" in header_names and "课程名称" in header_names
+                                ):
+                                    can_stitch = True
+                                else:
+                                    issues.append(
+                                        IssueDraft(
+                                            page_no=pno,
+                                            table_no=parsed_tbl.get("table_no"),
+                                            issue_type="page_break_suspect",
+                                            severity="low",
+                                            raw_snippet=" | ".join(header_names[:5]),
+                                            detail="相邻页表格列数与表头一致但未触发续表拼接信号",
+                                        )
+                                    )
+
+                        if can_stitch and last_table_block is not None:
+                            prev_tbl = last_table_block.structured_json["table"]
+                            next_row_no = (
+                                max((r["row_no"] for r in prev_tbl["rows"]), default=0)
+                                + 1
+                            )
+                            for r in parsed_tbl["rows"]:
+                                r["row_no"] = next_row_no
+                                next_row_no += 1
+                                prev_tbl["rows"].append(r)
+                            last_table_block.page_end = pno
+                            last_table_block.text_plain = self._table_to_plain(
+                                last_table_block.heading, prev_tbl
+                            )
+                            for iss in tbl_issues:
+                                iss.block_order_index = last_table_block.order_index
+                            issues.extend(tbl_issues)
+                        else:
+                            table_counter += 1
+                            tno = parsed_tbl.get("table_no") or f"{pno}-{table_counter}"
+                            parsed_tbl["table_no"] = tno
+                            heading = l3 or l2 or l1 or f"表 {tno}"
+                            order_idx = len(blocks)
+                            tbl_text = self._table_to_plain(heading, parsed_tbl)
+                            c_start = full_char_cursor
+                            full_text_chunks.append(tbl_text)
+                            full_char_cursor += len(tbl_text) + 1
+                            c_end = full_char_cursor - 1
+                            blk = BlockDraft(
+                                block_type="table",
+                                block_no=tno,
+                                heading=heading,
+                                path=current_path(),
+                                depth=len([p for p in (l1, l2, l3) if p]) or 1,
+                                page_start=pno,
+                                page_end=pno,
+                                order_index=order_idx,
+                                text_plain=tbl_text,
+                                structured_json={
+                                    "block_type": "table",
+                                    "heading": heading,
+                                    "path": current_path(),
+                                    "page_start": pno,
+                                    "page_end": pno,
+                                    "module_code": current_module,
+                                    "table": parsed_tbl,
+                                    "source": {
+                                        "bbox": [round(float(x), 1) for x in tobj.bbox],
+                                        "char_start": c_start,
+                                        "char_end": c_end,
+                                    },
+                                },
+                                char_start=c_start,
+                                char_end=c_end,
+                                module_code=current_module,
+                            )
+                            blocks.append(blk)
+                            last_table_block = blk
+                            last_table_header_names = header_names
+                            for iss in tbl_issues:
+                                iss.block_order_index = order_idx
+                            issues.extend(tbl_issues)
+
+                        last_table_bottom_ratio = float(tobj.bbox[3]) / max(
+                            1.0, float(page.height)
+                        )
+
+        flush_section()
+        fitz_doc.close()
+
+        if total_extracted_chars < 50:
+            issues.append(
+                IssueDraft(
+                    page_no=p_start,
+                    table_no=None,
+                    issue_type="no_text_layer",
+                    severity="high",
+                    raw_snippet="",
+                    detail="PDF 无可提取文本层，疑似扫描件（当前版本不支持 OCR）",
+                )
+            )
+
+        return ParseResult(
+            blocks=blocks,
+            issues=issues,
+            page_count=total_pages,
+            char_count=sum(len(b.text_plain) for b in blocks),
+            stats={
+                "blocks": len(blocks),
+                "tables": sum(1 for b in blocks if b.block_type == "table"),
+                "table_rows": sum(
+                    len((b.structured_json or {}).get("table", {}).get("rows", []))
+                    for b in blocks
+                    if b.block_type == "table"
+                ),
+                "issues": {
+                    "high": sum(1 for i in issues if i.severity == "high"),
+                    "medium": sum(1 for i in issues if i.severity == "medium"),
+                    "low": sum(1 for i in issues if i.severity == "low"),
+                },
+            },
+        )
+
+    def _extract_fitz_line_sizes(self, fitz_page: Any) -> dict[str, float]:
+        sizes: list[float] = []
+        line_size_map: dict[str, float] = {}
+        try:
+            d = fitz_page.get_text("dict")
+            for blk in d.get("blocks", []):
+                for ln in blk.get("lines", []):
+                    spans = ln.get("spans", [])
+                    if not spans:
+                        continue
+                    txt = "".join(sp.get("text", "") for sp in spans).strip()
+                    max_sz = max(float(sp.get("size", 10.5)) for sp in spans)
+                    if txt:
+                        line_size_map[txt] = max_sz
+                        sizes.append(max_sz)
+        except Exception:
+            pass
+        if sizes:
+            sizes_sorted = sorted(sizes)
+            line_size_map["_median"] = sizes_sorted[len(sizes_sorted) // 2]
+        else:
+            line_size_map["_median"] = 10.5
+        return line_size_map
+
+    def _extract_non_table_lines(
+        self,
+        page: Any,
+        table_bboxes: list[tuple[float, float, float, float]],
+        ignore_res: list[re.Pattern[str]],
+    ) -> list[tuple[float, str]]:
+        """Group page.chars outside table bboxes into visual text lines sorted by top Y."""
+
+        def inside_any_table(ch: dict[str, Any]) -> bool:
+            cx = (float(ch["x0"]) + float(ch["x1"])) / 2.0
+            cy = (float(ch["top"]) + float(ch["bottom"])) / 2.0
+            for x0, y0, x1, y1 in table_bboxes:
+                if (x0 - 2) <= cx <= (x1 + 2) and (y0 - 2) <= cy <= (y1 + 2):
+                    return True
+            return False
+
+        outside = [ch for ch in page.chars if not inside_any_table(ch)]
+        if not outside:
+            return []
+
+        outside.sort(key=lambda c: (round(float(c["top"]) / 3.0), float(c["x0"])))
+        lines: list[tuple[float, list[dict[str, Any]]]] = []
+        for ch in outside:
+            top = float(ch["top"])
+            if not lines or abs(top - lines[-1][0]) > 4.0:
+                lines.append((top, [ch]))
+            else:
+                lines[-1][1].append(ch)
+
+        out: list[tuple[float, str]] = []
+        for top, chars in lines:
+            chars.sort(key=lambda c: float(c["x0"]))
+            buf: list[str] = []
+            prev_x1: float | None = None
+            for ch in chars:
+                if prev_x1 is not None and (float(ch["x0"]) - prev_x1) > 4.0:
+                    buf.append(" ")
+                buf.append(ch.get("text", ""))
+                prev_x1 = float(ch["x1"])
+            txt = _clean_text("".join(buf))
+            if not txt:
+                continue
+            if any(r.search(txt) for r in ignore_res):
+                continue
+            out.append((top, txt))
+        return out
+
+    def _classify_heading(
+        self, line: str, fitz_sizes: dict[str, float], median_size: float
+    ) -> tuple[int, str | None, str, bool]:
+        if len(line) > 85:
+            return (0, None, line, False)
+        if _L3_NUM_RE.match(line):
+            m = _L3_NUM_RE.match(line)
+            return (3, m.group(1), m.group(2), False)
+        if _L2_NUM_RE.match(line):
+            m = _L2_NUM_RE.match(line)
+            return (2, m.group(1), m.group(2), False)
+        if _L1_CN_RE.match(line):
+            m = _L1_CN_RE.match(line)
+            return (1, m.group(1), m.group(2), False)
+        if _L2_CN_RE.match(line):
+            m = _L2_CN_RE.match(line)
+            return (2, m.group(1), m.group(2), False)
+        if _L1_NUM_RE.match(line):
+            m = _L1_NUM_RE.match(line)
+            num_str = m.group(1)
+            title = m.group(2)
+            # Avoid misclassifying plain list lines like "1 门" or "2 学分"
+            if int(num_str) <= 12 and not title.startswith(("学分", "门", "周")):
+                sz = fitz_sizes.get(line, median_size)
+                ambiguous = sz < median_size - 0.5
+                return (1, num_str, title, ambiguous)
+        if _TABLE_TITLE_RE.match(line):
+            m = _TABLE_TITLE_RE.match(line)
+            return (3, m.group(1), m.group(2), False)
+        return (0, None, line, False)
+
+    def _process_table_grid(
+        self,
+        raw_grid: list[list[str | None]],
+        tobj: Any | None,
+        page: Any,
+        pno: int,
+        profile: ParserProfile,
+        current_module: str | None,
+        inherited_header_names: list[str] | None,
+    ) -> tuple[dict[str, Any], list[IssueDraft]]:
+        issues: list[IssueDraft] = []
+        grid = [[_clean_cell(c) for c in row] for row in raw_grid]
+        if not grid:
+            return ({"table_no": None, "header": [], "rows": [], "footnotes": []}, issues)
+
+        ncols = max(len(r) for r in grid)
+        for r in grid:
+            if len(r) < ncols:
+                r.extend([""] * (ncols - len(r)))
+
+        # Check banner row at row 0 (e.g. "软件工程卓越计划实验班个性选修课必修以下三门课程")
+        data_start = 0
+        banner_sub_module: str | None = None
+        banner0 = _is_banner_row(grid[0])
+        if banner0 is not None:
+            banner_sub_module = banner0
+            data_start = 1
+
+        # R1: Header detection & multi-row header merge
+        header_rows_count = 1
+        repeated_header_banner = False
+        if data_start < len(grid):
+            row0 = grid[data_start]
+            numeric_cnt = sum(1 for c in row0 if _is_numeric_like(c))
+            if banner0 is not None and inherited_header_names and len(inherited_header_names) == ncols:
+                raw_header_names = list(inherited_header_names)
+                header_rows_count = 0
+            elif numeric_cnt >= 2:
+                # Row has numeric data -> header missing!
+                if inherited_header_names and len(inherited_header_names) == ncols:
+                    raw_header_names = list(inherited_header_names)
+                    header_rows_count = 0
+                else:
+                    raw_header_names = [f"列{i+1}" for i in range(ncols)]
+                    header_rows_count = 0
+                    issues.append(
+                        IssueDraft(
+                            page_no=pno,
+                            table_no=None,
+                            issue_type="header_missing",
+                            severity="high",
+                            raw_snippet=" | ".join(row0[:5]),
+                            detail="表格首行含多个数值且无上级表头可继承",
+                        )
+                    )
+            else:
+                # Check if row 1 is sub-header (e.g. 学分/百分比 or 必修/选修)
+                raw_header_names = list(row0)
+                if (data_start + 1) < len(grid) and profile.header_max_rows >= 2:
+                    row1 = grid[data_start + 1]
+                    r1_num = sum(1 for c in row1 if _is_numeric_like(c))
+                    r1_nonempty = [c for c in row1 if c]
+                    if r1_num == 0 and r1_nonempty and not _is_banner_row(row1):
+                        # Propagate merged header labels horizontally on row0
+                        carried = ""
+                        merged_names: list[str] = []
+                        for ci in range(ncols):
+                            top_lbl = row0[ci] or carried
+                            if row0[ci]:
+                                carried = row0[ci]
+                            sub_lbl = row1[ci]
+                            if sub_lbl and top_lbl and sub_lbl != top_lbl:
+                                merged_names.append(f"{top_lbl}-{sub_lbl}")
+                            else:
+                                merged_names.append(sub_lbl or top_lbl)
+                        raw_header_names = merged_names
+                        header_rows_count = 2
+                repeated_header_banner = True
+
+        norm_headers = [
+            _normalize_header_name(h, profile.field_alias) for h in raw_header_names
+        ]
+        # Deduplicate header column names if identical
+        seen_h: dict[str, int] = {}
+        unique_headers: list[str] = []
+        for h in norm_headers:
+            cnt = seen_h.get(h, 0) + 1
+            seen_h[h] = cnt
+            unique_headers.append(h if cnt == 1 else f"{h}_{cnt}")
+
+        header_objs = [
+            {"col": idx, "name": name, "span": 1}
+            for idx, name in enumerate(unique_headers)
+        ]
+
+        # Detect vertical merge spans via pdfplumber cell bboxes (R2)
+        data_rows_raw = grid[data_start + header_rows_count :]
+        rows_out: list[dict[str, Any]] = []
+        active_sub_module = banner_sub_module or current_module
+        skip_excluded_rows = False
+        prev_values: list[str] = [""] * ncols
+        inherited_streak: list[int] = [0] * ncols
+
+        # Optional cell geometry check for vertical merging
+        row_bboxes = []
+        if tobj is not None and hasattr(tobj, "rows"):
+            row_bboxes = tobj.rows[data_start + header_rows_count :]
+
+        for ri, row_cells in enumerate(data_rows_raw):
+            if len(row_cells) != ncols:
+                issues.append(
+                    IssueDraft(
+                        page_no=pno,
+                        table_no=None,
+                        issue_type="col_mismatch",
+                        severity="medium",
+                        raw_snippet=" | ".join(row_cells[:5]),
+                        detail=f"第{ri+1}行实际列数 {len(row_cells)} != 表头列数 {ncols}",
+                    )
+                )
+
+            joined_row = " ".join(c for c in row_cells if c)
+            if not joined_row:
+                continue
+
+            # Check row-level exclusion marker (e.g. "网络空间安全卓越计划方向修以下三门课程")
+            if any(marker in joined_row for marker in profile.exclude_row_markers):
+                skip_excluded_rows = True
+                continue
+            if skip_excluded_rows:
+                # Exit exclusion only if a software-engineering banner appears
+                if "软件工程" in joined_row:
+                    skip_excluded_rows = False
+                else:
+                    continue
+
+            banner = _is_banner_row(row_cells)
+            if banner is not None:
+                active_sub_module = banner
+                continue
+
+            is_sub = _is_subtotal_row(row_cells, profile.subtotal_keywords)
+            cells_dict: dict[str, str] = {}
+            inherited_fields: list[str] = []
+
+            for ci in range(ncols):
+                col_name = unique_headers[ci]
+                val = row_cells[ci]
+                # Vertical merge inheritance: if empty in a categorical first/last column
+                # and pdfplumber cell bbox is None (merged cell) -> inherit with marker
+                is_merged_cell = (
+                    ri < len(row_bboxes)
+                    and ci < len(row_bboxes[ri].cells)
+                    and row_bboxes[ri].cells[ci] is None
+                )
+                if not val and is_merged_cell and prev_values[ci] and not is_sub:
+                    val = prev_values[ci]
+                    inherited_fields.append(col_name)
+                    inherited_streak[ci] += 1
+                    if inherited_streak[ci] == 6:
+                        issues.append(
+                            IssueDraft(
+                                page_no=pno,
+                                table_no=None,
+                                issue_type="merged_ambiguous",
+                                severity="high",
+                                raw_snippet=f"{col_name}={val}",
+                                detail=f"列「{col_name}」纵向合并继承连续超过 5 行",
+                            )
+                        )
+                else:
+                    if val:
+                        prev_values[ci] = val
+                    inherited_streak[ci] = 0
+                cells_dict[col_name] = val
+
+            row_entry: dict[str, Any] = {
+                "row_no": len(rows_out) + 1,
+                "page": pno,
+                "cells": cells_dict,
+                "inherited_fields": inherited_fields,
+                "is_subtotal": is_sub,
+                "module_code": active_sub_module,
+            }
+            if is_sub:
+                row_entry["subtotal_note"] = "本组列出的课程学分之和，非要求学分"
+            rows_out.append(row_entry)
+
+        # Validate credit column numeric integrity
+        if "学分" in unique_headers and rows_out:
+            credit_vals = [
+                r["cells"].get("学分", "").strip()
+                for r in rows_out
+                if r["cells"].get("学分", "").strip()
+            ]
+            if credit_vals:
+                bad = [v for v in credit_vals if not _is_numeric_like(v)]
+                if len(bad) / len(credit_vals) > 0.20:
+                    issues.append(
+                        IssueDraft(
+                            page_no=pno,
+                            table_no=None,
+                            issue_type="credit_not_numeric",
+                            severity="high",
+                            raw_snippet=", ".join(bad[:5]),
+                            detail=f"学分列非数值占比 {len(bad)}/{len(credit_vals)} > 20%",
+                        )
+                    )
+
+        return (
+            {
+                "table_no": None,
+                "header": header_objs,
+                "rows": rows_out,
+                "footnotes": [],
+                "repeated_header_banner": repeated_header_banner,
+            },
+            issues,
+        )
+
+    def _table_to_plain(self, heading: str, table_dict: dict[str, Any]) -> str:
+        lines = [heading]
+        headers = [h["name"] for h in table_dict.get("header", [])]
+        if headers:
+            lines.append(" | ".join(headers))
+        for r in table_dict.get("rows", []):
+            cells = r.get("cells", {})
+            vals = [f"{k}:{v}" for k, v in cells.items() if v]
+            if vals:
+                prefix = "[小计] " if r.get("is_subtotal") else ""
+                lines.append(prefix + "；".join(vals))
+        for fn in table_dict.get("footnotes", []):
+            lines.append(fn)
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # DOCX Parsing
+    # ------------------------------------------------------------------
+    def _parse_docx(self, path: Path, profile: ParserProfile) -> ParseResult:
+        import docx  # lazy import
+
+        doc = docx.Document(str(path))
+        blocks: list[BlockDraft] = []
+        issues: list[IssueDraft] = []
+
+        l1, l2, l3 = "", "", ""
+        current_module: str | None = None
+        pending_lines: list[str] = []
+        char_cursor = 0
+        table_counter = 0
+
+        def current_path() -> str:
+            parts = [p for p in (l1, l2, l3) if p]
+            return " > ".join(parts) if parts else "正文"
+
+        def flush_sec() -> None:
+            nonlocal pending_lines, char_cursor
+            if not pending_lines:
+                return
+            text = "\n".join(pending_lines).strip()
+            if not text:
+                pending_lines = []
+                return
+            c_start = char_cursor
+            char_cursor += len(text) + 1
+            blocks.append(
+                BlockDraft(
+                    block_type="clause_group" if len(pending_lines) >= 2 else "section",
+                    block_no=None,
+                    heading=l3 or l2 or l1 or "正文",
+                    path=current_path(),
+                    depth=len([p for p in (l1, l2, l3) if p]) or 1,
+                    page_start=1,
+                    page_end=1,
+                    order_index=len(blocks),
+                    text_plain=text,
+                    char_start=c_start,
+                    char_end=char_cursor - 1,
+                    module_code=current_module,
+                )
+            )
+            pending_lines = []
+
+        # Iterate body elements in document order (paragraphs & tables)
+        from docx.oxml.table import CT_Tbl
+        from docx.oxml.text.paragraph import CT_P
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
+        for child in doc.element.body.iterchildren():
+            if isinstance(child, CT_P):
+                para = Paragraph(child, doc)
+                txt = _clean_text(para.text)
+                if not txt:
+                    continue
+                style_name = (para.style.name if para.style else "") or ""
+                if style_name.startswith("Heading 1"):
+                    flush_sec()
+                    l1, l2, l3 = txt, "", ""
+                    current_module = _infer_module_from_heading(txt, profile.module_heading_map) or current_module
+                    pending_lines = [txt]
+                elif style_name.startswith("Heading 2"):
+                    flush_sec()
+                    l2, l3 = txt, ""
+                    current_module = _infer_module_from_heading(txt, profile.module_heading_map) or current_module
+                    pending_lines = [txt]
+                elif style_name.startswith("Heading 3"):
+                    flush_sec()
+                    l3 = txt
+                    current_module = _infer_module_from_heading(txt, profile.module_heading_map) or current_module
+                    pending_lines = [txt]
+                else:
+                    h_lvl, _, _, _ = self._classify_heading(txt, {}, 10.5)
+                    if h_lvl == 1:
+                        flush_sec()
+                        l1, l2, l3 = txt, "", ""
+                        current_module = _infer_module_from_heading(txt, profile.module_heading_map) or current_module
+                        pending_lines = [txt]
+                    elif h_lvl == 2:
+                        flush_sec()
+                        l2, l3 = txt, ""
+                        current_module = _infer_module_from_heading(txt, profile.module_heading_map) or current_module
+                        pending_lines = [txt]
+                    else:
+                        pending_lines.append(txt)
+            elif isinstance(child, CT_Tbl):
+                flush_sec()
+                tbl = Table(child, doc)
+                raw_grid = [[c.text for c in r.cells] for r in tbl.rows]
+                if len(raw_grid) < profile.min_table_rows:
+                    continue
+                parsed_tbl, tbl_issues = self._process_table_grid(
+                    raw_grid=raw_grid,
+                    tobj=None,
+                    page=None,
+                    pno=1,
+                    profile=profile,
+                    current_module=current_module,
+                    inherited_header_names=None,
+                )
+                table_counter += 1
+                tno = f"D-{table_counter}"
+                parsed_tbl["table_no"] = tno
+                heading = l3 or l2 or l1 or f"表 {tno}"
+                tbl_text = self._table_to_plain(heading, parsed_tbl)
+                c_start = char_cursor
+                char_cursor += len(tbl_text) + 1
+                order_idx = len(blocks)
+                blocks.append(
+                    BlockDraft(
+                        block_type="table",
+                        block_no=tno,
+                        heading=heading,
+                        path=current_path(),
+                        depth=len([p for p in (l1, l2, l3) if p]) or 1,
+                        page_start=1,
+                        page_end=1,
+                        order_index=order_idx,
+                        text_plain=tbl_text,
+                        structured_json={
+                            "block_type": "table",
+                            "heading": heading,
+                            "path": current_path(),
+                            "page_start": 1,
+                            "page_end": 1,
+                            "module_code": current_module,
+                            "table": parsed_tbl,
+                            "source": {"char_start": c_start, "char_end": char_cursor - 1},
+                        },
+                        char_start=c_start,
+                        char_end=char_cursor - 1,
+                        module_code=current_module,
+                    )
+                )
+                for iss in tbl_issues:
+                    iss.block_order_index = order_idx
+                issues.extend(tbl_issues)
+
+        flush_sec()
+        return ParseResult(
+            blocks=blocks,
+            issues=issues,
+            page_count=1,
+            char_count=sum(len(b.text_plain) for b in blocks),
+            stats={
+                "blocks": len(blocks),
+                "tables": sum(1 for b in blocks if b.block_type == "table"),
+                "table_rows": sum(
+                    len((b.structured_json or {}).get("table", {}).get("rows", []))
+                    for b in blocks
+                    if b.block_type == "table"
+                ),
+                "issues": {
+                    "high": sum(1 for i in issues if i.severity == "high"),
+                    "medium": sum(1 for i in issues if i.severity == "medium"),
+                    "low": sum(1 for i in issues if i.severity == "low"),
+                },
+            },
+        )
+
+
+def _parse_credit_float(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    m = re.search(r"\d+(?:\.\d+)?", raw.strip())
+    return float(m.group(0)) if m else None
+
+
+def _parse_hours(raw: str | None) -> tuple[int | None, int | None]:
+    if not raw:
+        return (None, None)
+    s = raw.strip()
+    if "+" in s:
+        parts = s.split("+", 1)
+        lec = int(m.group(0)) if (m := re.search(r"\d+", parts[0])) else None
+        lab = int(m.group(0)) if (m := re.search(r"\d+", parts[1])) else None
+        return (lec, lab)
+    if "周" in s:
+        return (None, None)
+    m = re.search(r"\d+", s)
+    return (int(m.group(0)) if m else None, None)
+
+
+def extract_courses_from_blocks(
+    blocks: list[BlockDraft],
+    major: str,
+    grade: int,
+) -> tuple[list[dict[str, Any]], list[IssueDraft]]:
+    """Extract canonical courses strictly from course-setting tables (not matrices/overviews)."""
+    courses_by_code: dict[str, dict[str, Any]] = {}
+    conflicts: list[IssueDraft] = []
+
+    for blk in blocks:
+        if blk.block_type != "table" or not blk.structured_json:
+            continue
+        tbl = blk.structured_json.get("table") or {}
+        headers = {h["name"] for h in tbl.get("header", [])}
+        if "课程编码" not in headers or "课程名称" not in headers:
+            continue
+
+        for row in tbl.get("rows", []):
+            if row.get("is_subtotal"):
+                continue
+            cells = row.get("cells") or {}
+            code = (cells.get("课程编码") or "").strip()
+            name = (cells.get("课程名称") or "").strip()
+            if not code or not name or not _COURSE_CODE_RE.match(code):
+                continue
+
+            credit = _parse_credit_float(cells.get("学分"))
+            lec = _parse_credit_float(cells.get("学时-理论"))
+            lab = _parse_credit_float(cells.get("学时-实验") or cells.get("学时-实践实验"))
+            if lec is None and lab is None and cells.get("总学时"):
+                lec_i, lab_i = _parse_hours(cells.get("总学时"))
+            else:
+                lec_i = int(lec) if lec is not None else None
+                lab_i = int(lab) if lab is not None else None
+
+            mod = row.get("module_code") or blk.module_code or ""
+            # Infer course_type (必修 / 选修) from module_code or table heading
+            ctype = cells.get("课程性质") or None
+            if not ctype:
+                hint = f"{blk.heading} {mod}"
+                if "必修" in hint:
+                    ctype = "必修"
+                elif "选修" in hint or "核心" in hint:
+                    ctype = "选修"
+
+            entry = {
+                "course_code": code,
+                "course_name_std": name,
+                "credit": credit,
+                "hours_lecture": lec_i,
+                "hours_lab": lab_i,
+                "course_type": ctype,
+                "module_code": mod or None,
+                "open_semester": (cells.get("开课学期") or "").strip() or None,
+                "prerequisites": json.dumps([], ensure_ascii=False),
+                "major": major,
+                "grade": grade,
+                "block_order_index": blk.order_index,
+                "page_no": row.get("page") or blk.page_start,
+                "row_no": row.get("row_no"),
+            }
+            if code in courses_by_code:
+                prev = courses_by_code[code]
+                if prev.get("module_code") != entry.get("module_code"):
+                    conflicts.append(
+                        IssueDraft(
+                            page_no=entry["page_no"],
+                            table_no=tbl.get("table_no"),
+                            issue_type="course_module_conflict",
+                            severity="medium",
+                            raw_snippet=f"{code} {name}",
+                            detail=f"课程 {code} 在同年级出现多个模块归属: {prev.get('module_code')} vs {entry.get('module_code')}",
+                            block_order_index=blk.order_index,
+                        )
+                    )
+                continue
+            courses_by_code[code] = entry
+
+    return list(courses_by_code.values()), conflicts

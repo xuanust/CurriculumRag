@@ -1,67 +1,262 @@
-"""双闸门：检索后判定是否拒答。
-
-闸门 1a（前置短路）：纯内存判断 —— 无召回 / 最高分过低 / 版本缺失。
-闸门 1b（重排后判定，MVP 简化为 1a 同一层）：
-- 分数阈值
-- 实体覆盖：若问题中含课程实体但检索未覆盖 → R_ENTITY_UNCOVERED
-"""
+"""Dual-gate refusal decision and citation card builder (§4.10)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
+from typing import Any
 
-from app.core.config import get_settings
-from app.core.prompts import REFUSAL_MESSAGES
-from app.modules.retriever import Hit
-from app.modules.query.understanding import IntentResult, CourseNormalizer
+from app.core.config import Settings, get_settings
+from app.core.errors import (
+    R_ENTITY_UNCOVERED,
+    R_LOW_SCORE,
+    R_NO_RECALL,
+    R_OUT_OF_SCOPE,
+    R_VERSION_MISSING,
+    format_refusal_message,
+)
+from app.modules.query.understanding import QueryIntent
+from app.modules.retriever.retriever import Candidate
+from app.modules.verifier.verifier import VerifyResult
+from app.modules.version.resolver import VersionRef
+
+_CITE_REF_RE = re.compile(r"\[(\d+)\]")
 
 
 @dataclass
 class GateDecision:
-    passed: bool
+    allowed: bool
+    action: str = "pass"  # pass | degrade | refuse
     refusal_code: str | None = None
-    refusal_message: str | None = None
-    reason: str = ""
+    message: str = ""
+    suggestion: str = ""
+    searched_scope: str = ""
 
 
 class Gatekeeper:
-    def __init__(self) -> None:
-        self.settings = get_settings()
+    """Gate 1a (pre-retrieval), Gate 1b (post-rerank), Gate 2 (post-verify)."""
 
-    def check(
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+
+    def gate1a(self, intent: QueryIntent, version_ref: VersionRef) -> GateDecision:
+        if intent.intent == "out_of_scope":
+            return GateDecision(
+                allowed=False,
+                action="refuse",
+                refusal_code=R_OUT_OF_SCOPE,
+                message=format_refusal_message(
+                    R_OUT_OF_SCOPE,
+                    topic=intent.original[:40],
+                    suggestion="如需选课规划、替代课审批或毕业资格认定，请咨询学院教务。",
+                ),
+                suggestion="请咨询学院教务。",
+                searched_scope="未检索（范围外问题前置拦截）",
+            )
+
+        if version_ref.missing_reason or (
+            version_ref.grade is None and not version_ref.is_compare
+        ):
+            avail = (
+                "、".join(f"{g}版" for g in version_ref.available_grades)
+                if version_ref.available_grades
+                else "暂无可用版本"
+            )
+            return GateDecision(
+                allowed=False,
+                action="refuse",
+                refusal_code=R_VERSION_MISSING,
+                message=format_refusal_message(
+                    R_VERSION_MISSING,
+                    grade=version_ref.grade or "所选",
+                    available=avail,
+                ),
+                suggestion=f"请选择已入库版本：{avail}",
+                searched_scope=f"{version_ref.major}专业已入库版本：{avail}",
+            )
+
+        return GateDecision(allowed=True)
+
+    def gate1b(
         self,
-        hits: list[Hit],
-        intent: IntentResult,
-        available_grades: list[int],
-        normalizer: CourseNormalizer | None = None,
+        candidates: list[Candidate],
+        intent: QueryIntent,
+        version_ref: VersionRef,
+        *,
+        used_rerank: bool,
     ) -> GateDecision:
-        # 版本缺失
-        if intent.grade is not None and intent.grade not in available_grades:
-            avail = "、".join(str(g) for g in sorted(available_grades)) or "暂无"
-            return GateDecision(False, "R_VERSION_MISSING",
-                REFUSAL_MESSAGES["R_VERSION_MISSING"].format(grade=intent.grade, available=avail))
+        scope = f"{version_ref.major}{version_ref.grade}版培养方案"
+        if not candidates:
+            return GateDecision(
+                allowed=False,
+                action="refuse",
+                refusal_code=R_NO_RECALL,
+                message=format_refusal_message(
+                    R_NO_RECALL,
+                    grade=version_ref.grade,
+                    topic=intent.rewritten[:30],
+                    scope=scope,
+                ),
+                suggestion="请尝试更换课程名称或模块关键词。",
+                searched_scope=scope,
+            )
 
-        # 无召回
-        if not hits:
-            return GateDecision(False, "R_NO_RECALL",
-                REFUSAL_MESSAGES["R_NO_RECALL"].format(
-                    grade=intent.grade or "当前", topic=intent.topic or "您的问题", scope="全部已入库培养方案"))
+        # Entity coverage check first when question explicitly targets an entity
+        if self.settings.gate1_entity_strict:
+            if intent.unknown_entity:
+                unknowns = [e.surface for e in intent.entities if e.method == "none"]
+                ent_name = unknowns[0] if unknowns else "该课程"
+                return GateDecision(
+                    allowed=False,
+                    action="refuse",
+                    refusal_code=R_ENTITY_UNCOVERED,
+                    message=format_refusal_message(
+                        R_ENTITY_UNCOVERED, entity=ent_name
+                    ),
+                    suggestion="请确认课程名称或课程编码是否正确。",
+                    searched_scope=scope,
+                )
 
-        # 分数过低
-        top = hits[0]
-        if top.score < self.settings.gate1_min_score:
-            return GateDecision(False, "R_LOW_SCORE", REFUSAL_MESSAGES["R_LOW_SCORE"])
+            known_codes = {e.course_code for e in intent.entities if e.course_code}
+            if known_codes:
+                recalled_codes = {c.course_code for c in candidates if c.course_code}
+                missing = known_codes - recalled_codes
+                if missing:
+                    miss_match = next(
+                        (e for e in intent.entities if e.course_code in missing), None
+                    )
+                    return GateDecision(
+                        allowed=False,
+                        action="refuse",
+                        refusal_code=R_ENTITY_UNCOVERED,
+                        message=format_refusal_message(
+                            R_ENTITY_UNCOVERED,
+                            entity=miss_match.surface if miss_match else next(iter(missing)),
+                        ),
+                        suggestion="请核对课程名称或切换培养方案版本。",
+                        searched_scope=scope,
+                    )
 
-        # 实体覆盖
-        if normalizer and intent.entities:
-            covered = {h.course_code for h in hits if h.course_code}
-            for ent in intent.entities:
-                if ent.method != "none" and ent.course_code and ent.course_code not in covered:
-                    return GateDecision(False, "R_ENTITY_UNCOVERED",
-                        REFUSAL_MESSAGES["R_ENTITY_UNCOVERED"].format(entity=ent.surface))
+        # Relevance score threshold (never use max-scaled BM25)
+        if used_rerank:
+            top_rerank = max(
+                (c.rerank_score for c in candidates if c.rerank_score is not None),
+                default=0.0,
+            )
+            if top_rerank < self.settings.gate1_min_score:
+                return GateDecision(
+                    allowed=False,
+                    action="refuse",
+                    refusal_code=R_LOW_SCORE,
+                    message=format_refusal_message(R_LOW_SCORE),
+                    suggestion="请指明具体课程名称、课程编码或模块名称。",
+                    searched_scope=scope,
+                )
+        else:
+            top_dense = max((c.dense_score for c in candidates), default=0.0)
+            top_bm25 = max((c.bm25_raw_score for c in candidates), default=0.0)
+            # In no_rerank fallback, accept if either dense >= min_score or raw BM25 >= bm25_min_raw_score
+            if (
+                top_dense < self.settings.gate1_min_score
+                and top_bm25 < self.settings.bm25_min_raw_score
+            ):
+                return GateDecision(
+                    allowed=False,
+                    action="refuse",
+                    refusal_code=R_LOW_SCORE,
+                    message=format_refusal_message(R_LOW_SCORE),
+                    suggestion="请指明具体课程名称、课程编码或模块名称。",
+                    searched_scope=scope,
+                )
 
-        return GateDecision(True)
+        return GateDecision(allowed=True, searched_scope=scope)
+
+    def gate2(
+        self,
+        verify_result: VerifyResult,
+        citations: list[dict[str, Any]],
+        version_ref: VersionRef,
+    ) -> GateDecision:
+        scope = f"{version_ref.major}{version_ref.grade}版培养方案"
+        if verify_result.action == "refuse":
+            page_hint = (
+                f"第{citations[0]['page_no']}页（{citations[0]['path']}）"
+                if citations
+                else f"{version_ref.grade}版培养方案原文"
+            )
+            return GateDecision(
+                allowed=False,
+                action="refuse",
+                refusal_code=verify_result.code,
+                message=format_refusal_message(
+                    verify_result.code or "R_UNSUPPORTED_NUMBER",
+                    page_hint=page_hint,
+                ),
+                suggestion="建议直接查看右侧原文引用卡片确认数值。",
+                searched_scope=scope,
+            )
+
+        if verify_result.action == "degrade":
+            return GateDecision(
+                allowed=True,
+                action="degrade",
+                refusal_code=verify_result.code,
+                message=verify_result.banner or "部分内容依据不充分，请核对原文。",
+                searched_scope=scope,
+            )
+
+        return GateDecision(allowed=True, action="pass", searched_scope=scope)
 
 
-def block_subtotal_as_answer(hits: list[Hit]) -> bool:
-    """小计行不可作为要求学分依据 —— 由生成层 prompt 与校验层双重保障。"""
-    return False
+class CitationBuilder:
+    """Builds traceable citation cards matching §4.10."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+
+    def build_citations(
+        self,
+        candidates: list[Candidate],
+        answer: str,
+        *,
+        max_citations: int | None = None,
+    ) -> tuple[list[dict[str, Any]], list[tuple[int, Candidate]]]:
+        limit = max_citations or self.settings.citation_max
+        referenced: list[int] = []
+        for m in _CITE_REF_RE.finditer(answer):
+            idx = int(m.group(1))
+            if 1 <= idx <= len(candidates) and idx not in referenced:
+                referenced.append(idx)
+
+        if not referenced and candidates:
+            referenced = [1]
+
+        selected_indices = referenced[:limit]
+        cards: list[dict[str, Any]] = []
+        cited_pairs: list[tuple[int, Candidate]] = []
+
+        for idx in selected_indices:
+            c = candidates[idx - 1]
+            cited_pairs.append((idx, c))
+            cards.append(
+                {
+                    "index": idx,
+                    "chunk_id": c.chunk_id,
+                    "doc_code": c.doc_code,
+                    "doc_title": c.doc_title,
+                    "major": c.major,
+                    "grade": c.grade,
+                    "chunk_type": c.chunk_type,
+                    "page_no": c.page_no,
+                    "path": c.path,
+                    "table_no": c.table_no,
+                    "row_no": c.row_no,
+                    "snippet": c.text[:240],
+                    "highlight": (
+                        {"char_start": c.char_start, "char_end": c.char_end}
+                        if c.char_start is not None
+                        else None
+                    ),
+                    "is_subtotal": bool(c.is_subtotal),
+                }
+            )
+        return cards, cited_pairs

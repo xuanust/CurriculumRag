@@ -1,0 +1,1 @@
+"""Course entity normalizer package."""

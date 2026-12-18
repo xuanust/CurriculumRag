@@ -1,39 +1,60 @@
-"""FastAPI 装配入口。"""
+"""FastAPI main application entrypoint."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import router
+from app.api.routes_admin import admin_router, public_docs_router
+from app.api.routes_chat import router as chat_router
+from app.api.routes_credit import router as credit_router
+from app.api.routes_eval import router as eval_router
+from app.api.routes_health import router as health_router
 from app.core.config import get_settings
-from app.db.models import init_engine
+from app.core.errors import AppError
+from app.db.session import get_engine
 
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    get_engine()
+    yield
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    init_engine(settings.db_path)
-
-    app = FastAPI(title=settings.app_name, version="0.2.0-mvp")
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        lifespan=lifespan,
     )
-    app.include_router(router)
 
-    if STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    @app.exception_handler(AppError)
+    async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
 
-        @app.get("/")
-        def index():
-            return FileResponse(str(STATIC_DIR / "index.html"))
+    app.include_router(health_router)
+    app.include_router(chat_router)
+    app.include_router(public_docs_router)
+    app.include_router(admin_router)
+    app.include_router(credit_router)
+    app.include_router(eval_router)
+
+    dist_dir = settings.frontend_dist_path
+    if dist_dir.exists() and (dist_dir / "index.html").exists():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def spa_fallback(full_path: str) -> FileResponse:
+            candidate = dist_dir / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(dist_dir / "index.html")
 
     return app
 

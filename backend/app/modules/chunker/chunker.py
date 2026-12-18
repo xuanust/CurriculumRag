@@ -1,152 +1,360 @@
-"""切片器：Block → Chunk（课程表行级结构化 + 正文句子切片）。
-
-- 课程表 → 每行一个 table_row chunk，含课程名/编码/学分/学时/学期/模块等结构化字段；
-- 正文/标题 → prose/clause chunk（父块段落 + 子块句子）。
-- 关键正确性点：`_row_to_text` 字段名与值不得错位（§8.1）。
-"""
+"""Parent-child chunker implementing v1.2 §3.4 & §4.3 row-structured templates."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
+from app.core.config import get_settings
+from app.modules.parser.parser import BlockDraft
 
-def chunk_blocks(document_id: int, doc_code: str, grade: int, blocks: list) -> list[dict]:
-    chunks: list[dict] = []
-    for bi, blk in enumerate(blocks):
-        if blk.block_type == "table" and blk.table:
-            chunks.extend(_chunk_table(document_id, doc_code, grade, blk, bi))
-        else:
-            chunks.extend(_chunk_text(document_id, doc_code, grade, blk, bi))
-    return chunks
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；\n])")
+_CLAUSE_PREFIX_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*[\.、\s]|[（(][一二三四五六七八九十\d]+[）)])")
+_COURSE_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 
 
-def _chunk_table(document_id, doc_code, grade, blk, block_idx) -> list[dict]:
-    pt = blk.table
-    out: list[dict] = []
-    headers = pt.headers
-    module = getattr(blk, "module", "") or ""
-    col_idx = _locate_columns(headers)
+@dataclass
+class ChunkDraft:
+    block_order_index: int
+    chunk_type: str  # clause | table_row | table_note | table_header | prose
+    seq_in_block: int
+    text: str
+    structured_json: dict[str, Any] | None
+    major: str
+    grade: int
+    doc_code: str
+    page_no: int
+    row_no: int | None
+    table_no: str | None
+    course_code: str | None
+    module_code: str | None
+    token_len: int
+    has_inherited: int
+    is_subtotal: int
+    chunk_hash: str
 
-    if not pt.is_course_table:
-        # 普通表格：整表作为一个 prose 类 chunk（简化）
-        out.append({
-            "chunk_type": "table_note",
-            "text": " | ".join(headers) + "\n" + "\n".join(" | ".join(r.cells) for r in pt.rows),
-            "structured_json": json.dumps({"headers": headers, "module": module}, ensure_ascii=False),
-            "grade": grade, "doc_code": doc_code,
-            "page_no": blk.page_start, "table_no": pt.table_no, "row_no": None,
-            "course_code": None, "module_code": module, "is_subtotal": 0, "has_inherited": 0,
-        })
+
+def estimate_tokens(text: str) -> int:
+    """Fast Chinese/English token estimator (~1.3x char/word hybrid)."""
+    if not text:
+        return 0
+    cjk = sum(1 for c in text if "\u4e00" <= c <= "\u9fff")
+    ascii_words = len(re.findall(r"[A-Za-z0-9_.+-]+", text))
+    other = max(0, len(text) - cjk) // 4
+    return max(1, cjk + ascii_words + other)
+
+
+def compute_chunk_hash(
+    text: str, doc_code: str, page_no: int, row_no: int | None
+) -> str:
+    raw = f"{text}|{doc_code}|{page_no}|{row_no if row_no is not None else ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+class Chunker:
+    """Splits logical parent blocks into child retrieval chunks."""
+
+    def __init__(
+        self,
+        chunk_max_tokens: int | None = None,
+        chunk_min_tokens: int | None = None,
+    ) -> None:
+        settings = get_settings()
+        self.max_tokens = chunk_max_tokens or settings.chunk_max_tokens
+        self.min_tokens = chunk_min_tokens or settings.chunk_min_tokens
+
+    def chunk_document(
+        self,
+        blocks: list[BlockDraft],
+        *,
+        major: str,
+        grade: int,
+        doc_code: str,
+        strategy: str = "row_structured",
+    ) -> list[ChunkDraft]:
+        chunks: list[ChunkDraft] = []
+        for blk in blocks:
+            chunks.extend(
+                self.chunk_block(
+                    blk,
+                    major=major,
+                    grade=grade,
+                    doc_code=doc_code,
+                    strategy=strategy,
+                )
+            )
+        return chunks
+
+    def chunk_block(
+        self,
+        blk: BlockDraft,
+        *,
+        major: str,
+        grade: int,
+        doc_code: str,
+        strategy: str = "row_structured",
+    ) -> list[ChunkDraft]:
+        if strategy == "fixed_length":
+            return self._chunk_fixed(blk, major=major, grade=grade, doc_code=doc_code)
+        if blk.block_type == "table" and blk.structured_json:
+            return self._chunk_table(blk, major=major, grade=grade, doc_code=doc_code)
+        return self._chunk_prose(blk, major=major, grade=grade, doc_code=doc_code)
+
+    def _chunk_table(
+        self,
+        blk: BlockDraft,
+        *,
+        major: str,
+        grade: int,
+        doc_code: str,
+    ) -> list[ChunkDraft]:
+        out: list[ChunkDraft] = []
+        tbl = (blk.structured_json or {}).get("table") or {}
+        headers = [h["name"] for h in tbl.get("header", [])]
+        table_no = tbl.get("table_no") or blk.block_no
+        rows = tbl.get("rows", [])
+        footnotes = tbl.get("footnotes", [])
+        heading = blk.heading or f"表{table_no or ''}"
+        seq = 0
+
+        # 1. table_header chunk
+        if headers:
+            hdr_text = f"【{heading}｜表头｜{blk.path}】\n字段：{'、'.join(headers)}"
+            out.append(
+                ChunkDraft(
+                    block_order_index=blk.order_index,
+                    chunk_type="table_header",
+                    seq_in_block=seq,
+                    text=hdr_text,
+                    structured_json={"header": headers, "table_no": table_no},
+                    major=major,
+                    grade=grade,
+                    doc_code=doc_code,
+                    page_no=blk.page_start,
+                    row_no=None,
+                    table_no=table_no,
+                    course_code=None,
+                    module_code=blk.module_code,
+                    token_len=estimate_tokens(hdr_text),
+                    has_inherited=0,
+                    is_subtotal=0,
+                    chunk_hash=compute_chunk_hash(hdr_text, doc_code, blk.page_start, None),
+                )
+            )
+            seq += 1
+
+        is_wide_matrix = len(headers) > 14
+        # 2. table_row chunks (one row = one chunk, narrative key:value format)
+        for row in rows:
+            row_no = row.get("row_no")
+            page_no = int(row.get("page") or blk.page_start)
+            cells: dict[str, Any] = row.get("cells") or {}
+            inherited = row.get("inherited_fields") or []
+            is_sub = 1 if row.get("is_subtotal") else 0
+            mod_code = row.get("module_code") or blk.module_code
+
+            raw_code = str(cells.get("课程编码") or "").strip()
+            course_code = raw_code if _COURSE_CODE_RE.match(raw_code) else None
+
+            pairs: list[str] = []
+            for h in headers:
+                if h == "序号":
+                    continue
+                val = str(cells.get(h, "") or "").strip()
+                if is_wide_matrix and not val:
+                    continue
+                if not val:
+                    val = "（未标注）"
+                pairs.append(f"{h}：{val}")
+
+            if not pairs:
+                continue
+
+            sub_tag = "｜小计行（非要求学分）" if is_sub else ""
+            mod_tag = f"｜{mod_code}" if mod_code else ""
+            body = "；".join(pairs) + "。"
+            row_text = f"【{heading}｜第{row_no}行｜{blk.path}{mod_tag}{sub_tag}】\n{body}"
+
+            # Safety truncate/split if wide matrix row exceeds max_tokens
+            if estimate_tokens(row_text) > self.max_tokens * 2:
+                row_text = row_text[: self.max_tokens * 3]
+
+            row_meta = dict(cells)
+            row_meta["_inherited_fields"] = inherited
+            row_meta["_is_subtotal"] = bool(is_sub)
+            row_meta["_module_code"] = mod_code
+
+            out.append(
+                ChunkDraft(
+                    block_order_index=blk.order_index,
+                    chunk_type="table_row",
+                    seq_in_block=seq,
+                    text=row_text,
+                    structured_json=row_meta,
+                    major=major,
+                    grade=grade,
+                    doc_code=doc_code,
+                    page_no=page_no,
+                    row_no=row_no,
+                    table_no=table_no,
+                    course_code=course_code,
+                    module_code=mod_code,
+                    token_len=estimate_tokens(row_text),
+                    has_inherited=1 if inherited else 0,
+                    is_subtotal=is_sub,
+                    chunk_hash=compute_chunk_hash(row_text, doc_code, page_no, row_no),
+                )
+            )
+            seq += 1
+
+        # 3. table_note chunks
+        for fn in footnotes:
+            fn_clean = fn.strip()
+            if not fn_clean:
+                continue
+            note_text = f"【{heading}｜表注｜{blk.path}】\n{fn_clean}"
+            out.append(
+                ChunkDraft(
+                    block_order_index=blk.order_index,
+                    chunk_type="table_note",
+                    seq_in_block=seq,
+                    text=note_text,
+                    structured_json={"footnote": fn_clean, "table_no": table_no},
+                    major=major,
+                    grade=grade,
+                    doc_code=doc_code,
+                    page_no=blk.page_end,
+                    row_no=None,
+                    table_no=table_no,
+                    course_code=None,
+                    module_code=blk.module_code,
+                    token_len=estimate_tokens(note_text),
+                    has_inherited=0,
+                    is_subtotal=0,
+                    chunk_hash=compute_chunk_hash(note_text, doc_code, blk.page_end, None),
+                )
+            )
+            seq += 1
+
         return out
 
-    # 课程表：表头 chunk
-    out.append({
-        "chunk_type": "table_header",
-        "text": " | ".join(headers),
-        "structured_json": json.dumps({"headers": headers, "module": module}, ensure_ascii=False),
-        "grade": grade, "doc_code": doc_code,
-        "page_no": blk.page_start, "table_no": pt.table_no, "row_no": None,
-        "course_code": None, "module_code": module, "is_subtotal": 0, "has_inherited": 0,
-    })
+    def _chunk_prose(
+        self,
+        blk: BlockDraft,
+        *,
+        major: str,
+        grade: int,
+        doc_code: str,
+    ) -> list[ChunkDraft]:
+        raw = blk.text_plain.strip()
+        if not raw:
+            return []
 
-    for ri, row in enumerate(pt.rows):
-        fields = _extract_course_fields(headers, row.cells, col_idx)
-        text = _row_to_text(headers, row.cells)
-        out.append({
-            "chunk_type": "table_row",
-            "text": text,
-            "structured_json": json.dumps(fields, ensure_ascii=False),
-            "grade": grade, "doc_code": doc_code,
-            "page_no": row.page_no, "table_no": pt.table_no, "row_no": ri + 1,
-            "course_code": fields.get("course_code") or None,
-            "module_code": fields.get("module") or module,
-            "is_subtotal": 1 if row.is_subtotal else 0,
-            "has_inherited": 0,
-        })
-    return out
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(raw) if p.strip()]
+        if not parts:
+            parts = [raw]
 
+        prefix = f"【{blk.path}｜第{blk.page_start}页】\n"
+        prefix_tok = estimate_tokens(prefix)
+        budget = max(80, self.max_tokens - prefix_tok)
 
-def _locate_columns(headers: list[str]) -> dict[str, int]:
-    from app.modules.parser.parser import COL_HINTS
+        groups: list[str] = []
+        buf: list[str] = []
+        buf_tok = 0
 
-    idx: dict[str, int] = {}
-    for i, h in enumerate(headers):
-        for key, hints in COL_HINTS.items():
-            if key not in idx and any(k in h for k in hints):
-                idx[key] = i
-                break
-    return idx
+        for part in parts:
+            ptok = estimate_tokens(part)
+            # Keep numbered clause prefix attached to the current buffer if small
+            if buf and (buf_tok + ptok > budget) and not (
+                _CLAUSE_PREFIX_RE.match(part) and buf_tok < self.min_tokens
+            ):
+                groups.append("".join(buf).strip())
+                buf = [part]
+                buf_tok = ptok
+            else:
+                buf.append(part)
+                buf_tok += ptok
+        if buf:
+            tail = "".join(buf).strip()
+            if groups and estimate_tokens(tail) < self.min_tokens:
+                groups[-1] = groups[-1] + "\n" + tail
+            else:
+                groups.append(tail)
 
+        # Hard split if a single unpunctuated group still exceeds max_tokens
+        final_groups: list[str] = []
+        max_chars = max(200, budget * 2)
+        for g in groups:
+            if estimate_tokens(g) <= budget * 1.4:
+                final_groups.append(g)
+            else:
+                for i in range(0, len(g), max_chars):
+                    final_groups.append(g[i : i + max_chars])
 
-def _extract_course_fields(headers: list[str], cells: list[str], col_idx: dict) -> dict:
-    def get(key):
-        i = col_idx.get(key)
-        return cells[i].strip() if (i is not None and i < len(cells)) else ""
-
-    course_name = get("course_name")
-    course_code = get("course_code")
-    credit = get("credit")
-    hours = get("hours") or get("theo_hours")
-    semester = get("semester")
-
-    fields: dict[str, Any] = {
-        "course_name": course_name,
-        "course_code": course_code,
-        "credit": _to_float(credit),
-        "hours": _to_float(hours),
-        "semester": semester,
-    }
-    # 模块从 block 传入时在 _chunk_table 补充；此处占位
-    return fields
-
-
-def _row_to_text(headers: list[str], cells: list[str]) -> str:
-    """字段名与值对齐，输出「字段：值；字段：值」。"""
-    parts = []
-    for i in range(min(len(headers), len(cells))):
-        h = headers[i].strip()
-        v = cells[i].strip()
-        if not h or not v:
-            continue
-        parts.append(f"{h}：{v}")
-    return "；".join(parts)
-
-
-def _to_float(s: str) -> float | None:
-    if not s:
-        return None
-    m = re.search(r"-?\d+(?:\.\d+)?", s)
-    return float(m.group()) if m else None
-
-
-def _chunk_text(document_id, doc_code, grade, blk, block_idx) -> list[dict]:
-    out: list[dict] = []
-    text = blk.text_plain or blk.heading
-    if not text.strip():
+        ctype = "clause" if blk.block_type == "clause_group" else "prose"
+        out: list[ChunkDraft] = []
+        for seq, g in enumerate(final_groups):
+            text = prefix + g
+            out.append(
+                ChunkDraft(
+                    block_order_index=blk.order_index,
+                    chunk_type=ctype,
+                    seq_in_block=seq,
+                    text=text,
+                    structured_json=None,
+                    major=major,
+                    grade=grade,
+                    doc_code=doc_code,
+                    page_no=blk.page_start,
+                    row_no=None,
+                    table_no=None,
+                    course_code=None,
+                    module_code=blk.module_code,
+                    token_len=estimate_tokens(text),
+                    has_inherited=0,
+                    is_subtotal=0,
+                    chunk_hash=compute_chunk_hash(text, doc_code, blk.page_start, seq),
+                )
+            )
         return out
-    module = getattr(blk, "module", "") or ""
-    out.append({
-        "chunk_type": "prose",
-        "text": text,
-        "structured_json": json.dumps({"heading": blk.heading, "depth": blk.depth, "module": module}, ensure_ascii=False),
-        "grade": grade, "doc_code": doc_code,
-        "page_no": blk.page_start, "table_no": None, "row_no": None,
-        "course_code": None, "module_code": module, "is_subtotal": 0, "has_inherited": 0,
-    })
-    for sent in _split_sentences(text):
-        if sent.strip():
-            out.append({
-                "chunk_type": "clause",
-                "text": sent,
-                "structured_json": json.dumps({"parent": text[:80], "module": module}, ensure_ascii=False),
-                "grade": grade, "doc_code": doc_code,
-                "page_no": blk.page_start, "table_no": None, "row_no": None,
-                "course_code": None, "module_code": module, "is_subtotal": 0, "has_inherited": 0,
-            })
-    return out
 
-
-def _split_sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[。；！？!?])", text)
-    return [p for p in parts if p.strip()]
+    def _chunk_fixed(
+        self,
+        blk: BlockDraft,
+        *,
+        major: str,
+        grade: int,
+        doc_code: str,
+    ) -> list[ChunkDraft]:
+        """Fixed-length baseline chunking (max 512 tokens, used for eval ablation)."""
+        raw = blk.text_plain.strip()
+        if not raw:
+            return []
+        max_chars = 750
+        out: list[ChunkDraft] = []
+        for seq, i in enumerate(range(0, len(raw), max_chars)):
+            piece = raw[i : i + max_chars]
+            out.append(
+                ChunkDraft(
+                    block_order_index=blk.order_index,
+                    chunk_type="prose",
+                    seq_in_block=seq,
+                    text=piece,
+                    structured_json=None,
+                    major=major,
+                    grade=grade,
+                    doc_code=doc_code,
+                    page_no=blk.page_start,
+                    row_no=None,
+                    table_no=blk.block_no,
+                    course_code=None,
+                    module_code=blk.module_code,
+                    token_len=estimate_tokens(piece),
+                    has_inherited=0,
+                    is_subtotal=0,
+                    chunk_hash=compute_chunk_hash(piece, doc_code, blk.page_start, seq),
+                )
+            )
+        return out

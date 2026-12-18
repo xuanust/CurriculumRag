@@ -1,150 +1,231 @@
-"""查询理解：意图判别（规则版）＋术语归一（简化五级匹配）。
-
-MVP 说明：
-- 意图判别用关键词规则实现（factual / credit / out_of_scope / version）。
-- 归一用「课程号 > 标准名 > 别名 > 模糊 > 向量」五级，MVP 聚焦前四级（向量留接口）。
-"""
+"""QueryUnderstanding: coreference rewrite, rule+LLM intent, entity normalization (§4.5)."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
-# 意图判别关键词（规则版）
-CREDIT_HINTS = ["差多少", "还差", "已修", "还要修", "够不够", "学分汇总", "缺口", "我修了"]
-OUT_OF_SCOPE_HINTS = [
-    "排课", "课表", "推荐", "选哪门", "好不好", "难不难", "值不值", "就业", "薪资",
-    "考研", "保研", "能不能毕业", "能否毕业", "毕业认定", "我这样能",
-]
-PLAN_HINTS = ["排一下", "安排", "建议选", "帮我选"]
+from sqlalchemy.orm import Session
 
-SUB_MODULE_WORDS = ["通识", "专业教育", "专业核心", "专业选修", "实践", "公共基础", "学科基础", "创新创业", "素质拓展"]
+from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
+from app.core.prompts import INTENT_CLASSIFY_PROMPT, REWRITE_PROMPT
+from app.modules.normalizer.normalizer import CourseNormalizer, EntityMatch
+from app.providers.base import ProviderError
+from app.providers.llm import LLMProvider
 
-# 全半角、空格、括号规范化
-_FW = str.maketrans("（）０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ：；，。", "()0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ:;,.")
+logger = get_logger(__name__)
 
+_COREF_PRONOUNS = (
+    "它",
+    "他",
+    "她",
+    "这门",
+    "那门",
+    "该课",
+    "这个",
+    "那个",
+    "上面",
+    "刚才",
+    "前者",
+    "后者",
+)
+_COREF_LEAD_RE = re.compile(r"^(?:还有|那|呢|以及|另外)\b")
+_YEAR_RE = re.compile(r"(20\d{2})\s*[级版年]?")
 
-def canonicalize(text: str) -> str:
-    """规范化：全角→半角、去空白、统一括号。"""
-    t = text.translate(_FW)
-    t = re.sub(r"\s+", "", t)
-    t = re.sub(r"[（(].*?[)）]", "", t)  # 去括号内容
-    return t
+_CREDIT_RE = re.compile(r"(还差|已修|够不够|差了|差多少|修满没有|我的学分|成绩单)")
+_OUT_OF_SCOPE_RE = re.compile(
+    r"(选课规划|该选什么|推荐课程|排课表|排一下.*课表|保研|绩点排名|能不能毕业|学位授予|授予学位|能否毕业|替代课|免修审批)"
+)
+_CONDITION_RE = re.compile(
+    r"(?:条件|资格|要求|能不能|可以吗|需要什么|前提).*(?:转专业|辅修|重修|免修|降级|实验班|卓越计划)|"
+    r"(?:转专业|辅修|重修|免修|降级|实验班|卓越计划).*(?:条件|资格|要求|怎么|如何)"
+)
+_FACTUAL_RE = re.compile(
+    r"(多少学分|几学分|学分|学时|第几学期|什么时候开|开课学期|先修|什么性质|属于哪个模块|课程编码|培养目标)"
+)
+
+_ATTR_MAP = {
+    "学分": ["学分"],
+    "学时": ["学时", "总学时", "理论学时", "实验学时"],
+    "学期": ["学期", "开课学期", "什么时候开"],
+    "先修": ["先修"],
+    "课程性质": ["课程性质", "必修", "选修", "核心", "平台"],
+    "条件": ["条件", "资格", "要求", "前提"],
+}
 
 
 @dataclass
-class EntityMatch:
-    surface: str
-    course_code: str | None = None
-    course_name: str | None = None
-    method: str = "none"  # code/std_name/alias/fuzzy/vector/none
-    score: float = 0.0
-    ambiguous: bool = False
-
-
-@dataclass
-class IntentResult:
-    intent: str  # factual / credit / out_of_scope / version
-    topic: str = ""
-    grade: int | None = None
+class QueryIntent:
+    original: str
+    rewritten: str
+    rewrite_applied: bool
+    intent: str  # factual | condition | credit | out_of_scope
     entities: list[EntityMatch] = field(default_factory=list)
-    version_missing: bool = False
+    attributes: list[str] = field(default_factory=list)
+    major: str = "软件工程"
+    grade: int | None = None
+    version_override: int | None = None
+    unknown_entity: bool = False
+    exclude_reason: str | None = None
+    degraded: list[str] = field(default_factory=list)
 
 
-class IntentClassifier:
-    """规则版意图判别。"""
-
-    def classify(self, question: str, grade: int | None = None) -> IntentResult:
-        q = question.strip()
-        # 年级缺失探测
-        m = re.search(r"(20\d{2})\s*级", q)
-        asked_grade = int(m.group(1)) if m else grade
-        if asked_grade and asked_grade not in (2020, 2021, 2022, 2023, 2024, 2025):
-            # 越界年级按版本缺失处理（由上层结合库判断）
-            pass
-
-        for hint in OUT_OF_SCOPE_HINTS:
-            if hint in q:
-                return IntentResult(intent="out_of_scope", topic=_topic_of(q), grade=asked_grade)
-
-        if any(h in q for h in CREDIT_HINTS):
-            return IntentResult(intent="credit", topic=_topic_of(q), grade=asked_grade)
-
-        return IntentResult(intent="factual", topic=_topic_of(q), grade=asked_grade)
+def _needs_rewrite(question: str, has_entity: bool) -> bool:
+    q = question.strip()
+    if any(p in q for p in _COREF_PRONOUNS):
+        return True
+    if _COREF_LEAD_RE.match(q):
+        return True
+    if len(q) < 8 and not has_entity:
+        return True
+    return False
 
 
-def _topic_of(q: str) -> str:
-    for w in SUB_MODULE_WORDS:
-        if w in q:
-            return w
-    return ""
+def _still_has_coref(text: str) -> bool:
+    return any(p in text for p in ("它", "这门", "那门", "该课", "那个", "前者", "后者"))
 
 
-class CourseNormalizer:
-    """五级匹配（MVP：前四级）。"""
-
-    def __init__(self, db_session) -> None:
-        self._load(db_session)
-
-    def _load(self, s):
-        from app.db.models import Chunk
-
-        rows = s.query(Chunk).filter(Chunk.course_code.isnot(None)).all()
-        self._by_code: dict[str, dict] = {}
-        self._by_name: dict[str, dict] = {}
-        self._aliases: dict[str, dict] = {}
-        for r in rows:
-            if not r.course_code:
-                continue
-            name = (r.structured_json and _name_from_json(r.structured_json)) or ""
-            if r.course_code:
-                self._by_code[r.course_code] = {"name": name, "grade": r.grade}
-            if name:
-                key = canonicalize(name)
-                self._by_name.setdefault(key, {"name": name, "grade": r.grade, "code": r.course_code})
-
-    def normalize(self, surface: str, grade: int | None = None, ctx_credit: float | None = None) -> EntityMatch:
-        s = canonicalize(surface)
-        # L1 课程号（8 位数字）
-        m = re.fullmatch(r"(\d{6,10})", s)
-        if m and m.group(1) in self._by_code:
-            e = self._by_code[m.group(1)]
-            return EntityMatch(surface, m.group(1), e.get("name"), "code", 1.0)
-        # L2 标准名
-        if s in self._by_name:
-            e = self._by_name[s]
-            return EntityMatch(surface, e.get("code"), e.get("name"), "std_name", 1.0)
-        # L3 别名（MVP 用去括号名作为隐式别名）
-        for key, e in self._by_name.items():
-            if key and (s == key or key in s or s in key):
-                if grade and e.get("grade") != grade:
-                    continue
-                return EntityMatch(surface, e.get("code"), e.get("name"), "alias", 0.95)
-        # L4 模糊
-        best = self._fuzzy(s, grade)
-        if best:
-            return EntityMatch(surface, best.get("code"), best.get("name"), "fuzzy", best["score"])
-        return EntityMatch(surface=surface, method="none")
-
-    def _fuzzy(self, s: str, grade: int | None) -> dict | None:
-        from rapidfuzz import fuzz
-
-        best = None
-        for key, e in self._by_name.items():
-            if grade and e.get("grade") != grade:
-                continue
-            score = fuzz.ratio(s, key) / 100.0
-            if best is None or score > best["score"]:
-                best = {"code": e.get("code"), "name": e.get("name"), "score": score}
-        if best and best["score"] >= 0.86:
-            return best
-        return None
+def _classify_intent_rule(question: str) -> str | None:
+    if _OUT_OF_SCOPE_RE.search(question):
+        return "out_of_scope"
+    if _CREDIT_RE.search(question):
+        return "credit"
+    if _CONDITION_RE.search(question):
+        return "condition"
+    if _FACTUAL_RE.search(question):
+        return "factual"
+    return None
 
 
-def _name_from_json(structured_json: str) -> str:
-    import json
+def _extract_attributes(question: str) -> list[str]:
+    attrs: list[str] = []
+    for attr, kws in _ATTR_MAP.items():
+        if any(kw in question for kw in kws):
+            attrs.append(attr)
+    return attrs
 
-    try:
-        d = json.loads(structured_json)
-        return d.get("course_name", "") or ""
-    except Exception:
-        return ""
+
+class QueryUnderstanding:
+    """Transforms conversational user questions into structured QueryIntent."""
+
+    def __init__(
+        self,
+        llm_provider: LLMProvider | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.llm = llm_provider or LLMProvider(self.settings)
+
+    async def understand(
+        self,
+        db: Session,
+        question: str,
+        *,
+        history: list[dict[str, str]] | None = None,
+        major: str,
+        grade: int | None,
+        normalizer: CourseNormalizer | None = None,
+    ) -> QueryIntent:
+        q_clean = question.strip()
+        hist = history or []
+        norm = normalizer or CourseNormalizer(db=db, settings=self.settings)
+        degraded: list[str] = []
+
+        # Initial entity check to avoid unnecessary rewrite on self-contained short entity questions
+        pre_entities: list[EntityMatch] = []
+        if grade is not None:
+            pre_entities = norm.normalize(q_clean, grade, major=major, mode="qa")
+        has_known_pre = any(e.course_code is not None for e in pre_entities)
+
+        # 1. Coreference rewrite (only when needed & history exists)
+        rewritten = q_clean
+        rewrite_applied = False
+        if hist and _needs_rewrite(q_clean, has_known_pre):
+            if self.llm.available:
+                hist_text = "\n".join(
+                    f"{'用户' if m['role'] == 'user' else '助手'}：{m['content'][:200]}"
+                    for m in hist[-5:]
+                )
+                prompt = REWRITE_PROMPT.format(history=hist_text, question=q_clean)
+                for _attempt in range(2):
+                    try:
+                        resp = await self.llm.chat(
+                            [{"role": "user", "content": prompt}],
+                            temperature=0.0,
+                            max_tokens=512,
+                            timeout_read=self.settings.rewrite_timeout,
+                        )
+                        lines = [ln.strip() for ln in (resp.content or "").splitlines() if ln.strip()]
+                        cand = lines[0] if lines else ""
+                        if cand and not _still_has_coref(cand):
+                            rewritten = cand
+                            rewrite_applied = cand != q_clean
+                            break
+                        if cand:
+                            rewritten = cand
+                    except ProviderError as exc:
+                        logger.warning("Query rewrite failed: %s", exc.message)
+                        degraded.append("no_rewrite")
+                        rewritten = q_clean
+                        rewrite_applied = False
+                        break
+                if _still_has_coref(rewritten) and not rewrite_applied:
+                    rewritten = q_clean
+            else:
+                degraded.append("no_rewrite")
+
+        # 2. Intent classification (rules first, LLM fallback)
+        intent = _classify_intent_rule(rewritten)
+        exclude_reason: str | None = None
+        if intent is None:
+            if self.llm.available:
+                try:
+                    resp = await self.llm.chat(
+                        [
+                            {
+                                "role": "user",
+                                "content": INTENT_CLASSIFY_PROMPT.format(question=rewritten),
+                            }
+                        ],
+                        temperature=0.0,
+                        max_tokens=16,
+                        timeout_read=self.settings.rewrite_timeout,
+                    )
+                    lbl = resp.content.strip().lower()
+                    for valid in ("factual", "condition", "credit", "out_of_scope"):
+                        if valid in lbl:
+                            intent = valid
+                            break
+                except ProviderError:
+                    pass
+            if intent is None:
+                intent = "factual"
+
+        if intent == "out_of_scope":
+            exclude_reason = "超出培养方案事实性问答能力范围"
+
+        # 3. Entity normalization on final rewritten query
+        entities: list[EntityMatch] = []
+        unknown_entity = False
+        if grade is not None:
+            entities = norm.normalize(rewritten, grade, major=major, mode="qa")
+            unknown_entity = any(e.method == "none" for e in entities)
+
+        m_yr = _YEAR_RE.search(rewritten)
+        version_override = int(m_yr.group(1)) if m_yr else None
+
+        return QueryIntent(
+            original=q_clean,
+            rewritten=rewritten,
+            rewrite_applied=rewrite_applied,
+            intent=intent,
+            entities=entities,
+            attributes=_extract_attributes(rewritten),
+            major=major,
+            grade=grade,
+            version_override=version_override,
+            unknown_entity=unknown_entity,
+            exclude_reason=exclude_reason,
+            degraded=degraded,
+        )

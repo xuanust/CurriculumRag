@@ -1,0 +1,426 @@
+"""Partitioned in-memory numpy dense matrix and jieba+BM25 index (§3.6)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import pickle
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import jieba
+import numpy as np
+from rank_bm25 import BM25Okapi
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.db.models import Block, Chunk, Course, CourseAlias, Document, Module
+
+_STOPWORDS = {
+    "的",
+    "了",
+    "和",
+    "与",
+    "及",
+    "或",
+    "在",
+    "是",
+    "有",
+    "为",
+    "等",
+    "中",
+    "对",
+    "于",
+    "按",
+    "请问",
+    "多少",
+    "什么",
+    "是否",
+    "可以",
+    "怎么",
+    "如何",
+    "哪些",
+    "这个",
+    "那个",
+    "这门",
+    "那门",
+    "未标注",
+    "｜",
+    "：",
+    "；",
+    "。",
+    "，",
+    "、",
+    "【",
+    "】",
+    "（",
+    "）",
+    "(",
+    ")",
+}
+
+_PUNCT_RE = re.compile(r"^[\s\W_]+$")
+
+
+@dataclass
+class ChunkMeta:
+    chunk_id: int
+    block_id: int
+    document_id: int
+    chunk_type: str
+    text: str
+    structured_json: dict[str, Any] | None
+    major: str
+    grade: int
+    doc_code: str
+    doc_title: str
+    page_no: int
+    row_no: int | None
+    table_no: str | None
+    course_code: str | None
+    module_code: str | None
+    has_inherited: int
+    is_subtotal: int
+    path: str
+    heading: str
+    char_start: int | None
+    char_end: int | None
+
+
+@dataclass
+class PartitionIndex:
+    major: str
+    grade: int
+    include_unanswerable: bool
+    fingerprint: str
+    chunks: list[ChunkMeta]
+    id_to_pos: dict[int, int]
+    dense_pos: list[int]  # positions into `chunks` matching rows in `matrix`
+    matrix: np.ndarray | None  # shape (M, dim), float32 L2-normalized
+    bm25: BM25Okapi | None
+    tokenized_corpus: list[list[str]]
+
+
+def compute_corpus_hash(db: Session, major: str | None = None) -> str:
+    """Compute stable corpus fingerprint across online/final chunks."""
+    q = db.query(
+        func.count(Chunk.id),
+        func.coalesce(func.max(Chunk.id), 0),
+        func.coalesce(func.max(Chunk.updated_at), ""),
+    ).join(Document, Chunk.document_id == Document.id)
+    if major:
+        q = q.filter(Chunk.major == major)
+    cnt, max_id, max_upd = q.one()
+    raw = f"{major or '*'}:{cnt}:{max_id}:{max_upd}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def tokenize_for_bm25(text: str, custom_terms: set[str] | None = None) -> list[str]:
+    """Tokenize text using jieba cut_for_search while preserving course codes and terms."""
+    if custom_terms:
+        for term in custom_terms:
+            if len(term) >= 2:
+                jieba.add_word(term, freq=50000)
+    tokens: list[str] = []
+    for tok in jieba.cut_for_search(text):
+        t = tok.strip()
+        if not t or t in _STOPWORDS or _PUNCT_RE.match(t):
+            continue
+        tokens.append(t.lower())
+    return tokens
+
+
+class IndexManager:
+    """Process-level partition cache keyed by (major, grade, include_unanswerable)."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+        self._partitions: dict[tuple[str, int, bool], PartitionIndex] = {}
+        self._custom_terms_cache: dict[tuple[str, int], set[str]] = {}
+
+    def invalidate(
+        self, major: str | None = None, grade: int | None = None
+    ) -> None:
+        if major is None and grade is None:
+            self._partitions.clear()
+            self._custom_terms_cache.clear()
+            return
+        keys = [
+            k
+            for k in self._partitions
+            if (major is None or k[0] == major) and (grade is None or k[1] == grade)
+        ]
+        for k in keys:
+            self._partitions.pop(k, None)
+        tkeys = [
+            k
+            for k in self._custom_terms_cache
+            if (major is None or k[0] == major) and (grade is None or k[1] == grade)
+        ]
+        for k in tkeys:
+            self._custom_terms_cache.pop(k, None)
+
+    def _partition_fingerprint(
+        self, db: Session, major: str, grade: int, include_unanswerable: bool
+    ) -> str:
+        q = (
+            db.query(
+                func.count(Chunk.id),
+                func.coalesce(func.max(Chunk.id), 0),
+                func.coalesce(func.max(Chunk.updated_at), ""),
+            )
+            .join(Document, Chunk.document_id == Document.id)
+            .filter(
+                Chunk.major == major,
+                Chunk.grade == grade,
+                Document.revision_status == "final",
+            )
+        )
+        if not include_unanswerable:
+            q = q.filter(Document.is_answerable == 1)
+        cnt, max_id, max_upd = q.one()
+        return f"{major}:{grade}:{int(include_unanswerable)}:{cnt}:{max_id}:{max_upd}"
+
+    def _load_custom_terms(self, db: Session, major: str, grade: int) -> set[str]:
+        key = (major, grade)
+        if key in self._custom_terms_cache:
+            return self._custom_terms_cache[key]
+        terms: set[str] = set()
+        for c in (
+            db.query(Course)
+            .filter(Course.major == major, Course.grade == grade)
+            .all()
+        ):
+            if c.course_name_std:
+                terms.add(c.course_name_std)
+            if c.course_code:
+                terms.add(c.course_code)
+        for al in (
+            db.query(CourseAlias)
+            .join(Course, CourseAlias.course_id == Course.id)
+            .filter(Course.major == major, Course.grade == grade)
+            .all()
+        ):
+            if al.alias:
+                terms.add(al.alias)
+        for m in (
+            db.query(Module)
+            .filter(Module.major == major, Module.grade == grade)
+            .all()
+        ):
+            if m.module_name:
+                terms.add(m.module_name)
+        for t in terms:
+            if len(t) >= 2:
+                jieba.add_word(t, freq=50000)
+        self._custom_terms_cache[key] = terms
+        return terms
+
+    def _pkl_path(self, major: str, grade: int, include_unanswerable: bool, fp: str) -> Path:
+        major_h = hashlib.md5(major.encode("utf-8")).hexdigest()[:6]
+        fp_h = hashlib.md5(fp.encode("utf-8")).hexdigest()[:10]
+        return self.settings.data_path / f"bm25_{major_h}_{grade}_{int(include_unanswerable)}_{fp_h}.pkl"
+
+    def get_partition(
+        self,
+        db: Session,
+        major: str,
+        grade: int,
+        *,
+        include_unanswerable: bool = False,
+        force_rebuild: bool = False,
+    ) -> PartitionIndex:
+        key = (major, grade, include_unanswerable)
+        fp = self._partition_fingerprint(db, major, grade, include_unanswerable)
+        cached = self._partitions.get(key)
+        if not force_rebuild and cached is not None and cached.fingerprint == fp:
+            return cached
+
+        # Load chunks joined with document + block metadata
+        q = (
+            db.query(Chunk, Document.title, Block.path, Block.heading, Block.char_start, Block.char_end)
+            .join(Document, Chunk.document_id == Document.id)
+            .join(Block, Chunk.block_id == Block.id)
+            .filter(
+                Chunk.major == major,
+                Chunk.grade == grade,
+                Document.revision_status == "final",
+            )
+        )
+        if not include_unanswerable:
+            q = q.filter(Document.is_answerable == 1)
+        rows = q.order_by(Chunk.id.asc()).all()
+
+        chunks_meta: list[ChunkMeta] = []
+        id_to_pos: dict[int, int] = {}
+        dense_pos: list[int] = []
+        dense_vecs: list[np.ndarray] = []
+
+        for ch, doc_title, b_path, b_heading, c_start, c_end in rows:
+            if len((ch.text or "").strip()) < self.settings.min_text_len:
+                continue
+            sjson = None
+            if ch.structured_json:
+                try:
+                    sjson = json.loads(ch.structured_json)
+                except json.JSONDecodeError:
+                    sjson = None
+            pos = len(chunks_meta)
+            meta = ChunkMeta(
+                chunk_id=ch.id,
+                block_id=ch.block_id,
+                document_id=ch.document_id,
+                chunk_type=ch.chunk_type,
+                text=ch.text,
+                structured_json=sjson,
+                major=ch.major,
+                grade=ch.grade,
+                doc_code=ch.doc_code,
+                doc_title=doc_title,
+                page_no=ch.page_no,
+                row_no=ch.row_no,
+                table_no=ch.table_no,
+                course_code=ch.course_code,
+                module_code=ch.module_code,
+                has_inherited=ch.has_inherited,
+                is_subtotal=ch.is_subtotal,
+                path=b_path,
+                heading=b_heading or "",
+                char_start=c_start,
+                char_end=c_end,
+            )
+            chunks_meta.append(meta)
+            id_to_pos[ch.id] = pos
+            if ch.embedding is not None and ch.embed_status == "done":
+                vec = np.frombuffer(ch.embedding, dtype=np.float32)
+                if vec.size > 0:
+                    dense_pos.append(pos)
+                    dense_vecs.append(vec)
+
+        matrix: np.ndarray | None = None
+        if dense_vecs:
+            dim = dense_vecs[0].shape[0]
+            compatible = [v for v in dense_vecs if v.shape[0] == dim]
+            if len(compatible) == len(dense_vecs):
+                matrix = np.vstack(dense_vecs).astype(np.float32, copy=False)
+
+        terms = self._load_custom_terms(db, major, grade)
+        pkl_file = self._pkl_path(major, grade, include_unanswerable, fp)
+        bm25: BM25Okapi | None = None
+        tokenized_corpus: list[list[str]] = []
+
+        if chunks_meta:
+            loaded_from_disk = False
+            if not force_rebuild and pkl_file.exists():
+                try:
+                    with pkl_file.open("rb") as f:
+                        saved = pickle.load(f)
+                    if saved.get("fp") == fp and len(saved.get("corpus", [])) == len(chunks_meta):
+                        bm25 = saved["bm25"]
+                        tokenized_corpus = saved["corpus"]
+                        loaded_from_disk = True
+                except Exception:
+                    loaded_from_disk = False
+
+            if not loaded_from_disk:
+                tokenized_corpus = [
+                    tokenize_for_bm25(m.text, terms) or ["_empty_"]
+                    for m in chunks_meta
+                ]
+                bm25 = BM25Okapi(tokenized_corpus)
+                try:
+                    pkl_file.parent.mkdir(parents=True, exist_ok=True)
+                    # Clean stale pkl files for same partition prefix
+                    prefix = f"bm25_{hashlib.md5(major.encode('utf-8')).hexdigest()[:6]}_{grade}_{int(include_unanswerable)}_"
+                    for old in pkl_file.parent.glob(f"{prefix}*.pkl"):
+                        if old != pkl_file:
+                            old.unlink(missing_ok=True)
+                    with pkl_file.open("wb") as f:
+                        pickle.dump({"fp": fp, "bm25": bm25, "corpus": tokenized_corpus}, f)
+                except Exception:
+                    pass
+
+        part = PartitionIndex(
+            major=major,
+            grade=grade,
+            include_unanswerable=include_unanswerable,
+            fingerprint=fp,
+            chunks=chunks_meta,
+            id_to_pos=id_to_pos,
+            dense_pos=dense_pos,
+            matrix=matrix,
+            bm25=bm25,
+            tokenized_corpus=tokenized_corpus,
+        )
+        self._partitions[key] = part
+        return part
+
+    def search_dense(
+        self, part: PartitionIndex, query_vec: np.ndarray, top_k: int = 20
+    ) -> list[tuple[ChunkMeta, float]]:
+        if part.matrix is None or len(part.dense_pos) == 0:
+            return []
+        q = np.asarray(query_vec, dtype=np.float32)
+        if q.shape[0] != part.matrix.shape[1]:
+            return []
+        scores = part.matrix @ q
+        k = min(top_k, len(scores))
+        if k <= 0:
+            return []
+        top_idx = np.argpartition(scores, -k)[-k:]
+        top_idx = top_idx[np.argsort(scores[top_idx])[::-1]]
+        return [(part.chunks[part.dense_pos[int(i)]], float(scores[int(i)])) for i in top_idx]
+
+    def search_sparse(
+        self, db: Session, part: PartitionIndex, query: str, top_k: int = 20
+    ) -> list[tuple[ChunkMeta, float]]:
+        """BM25 search returning RAW unnormalized scores (never divided by max)."""
+        if part.bm25 is None or not part.chunks:
+            return []
+        terms = self._load_custom_terms(db, part.major, part.grade)
+        q_tokens = tokenize_for_bm25(query, terms)
+        if not q_tokens:
+            return []
+        raw_scores = np.asarray(part.bm25.get_scores(q_tokens), dtype=np.float64)
+        # Light chunk_type weighting without max-score normalization
+        for i, m in enumerate(part.chunks):
+            if m.chunk_type in ("table_row", "clause"):
+                raw_scores[i] *= 1.1
+        k = min(top_k, len(raw_scores))
+        if k <= 0:
+            return []
+        top_idx = np.argpartition(raw_scores, -k)[-k:]
+        top_idx = top_idx[np.argsort(raw_scores[top_idx])[::-1]]
+        out: list[tuple[ChunkMeta, float]] = []
+        for idx in top_idx:
+            sc = float(raw_scores[int(idx)])
+            if sc > 0.0:
+                out.append((part.chunks[int(idx)], sc))
+        return out
+
+    def get_stats(self, db: Session) -> dict[str, Any]:
+        total = db.query(func.count(Chunk.id)).scalar() or 0
+        done = (
+            db.query(func.count(Chunk.id))
+            .filter(Chunk.embed_status == "done", Chunk.embedding.is_not(None))
+            .scalar()
+            or 0
+        )
+        return {
+            "cached_partitions": len(self._partitions),
+            "chunks_total": int(total),
+            "chunks_embedded": int(done),
+            "corpus_hash": compute_corpus_hash(db),
+        }
+
+
+_INDEX_MANAGER: IndexManager | None = None
+
+
+def get_index_manager() -> IndexManager:
+    global _INDEX_MANAGER
+    if _INDEX_MANAGER is None:
+        _INDEX_MANAGER = IndexManager()
+    return _INDEX_MANAGER

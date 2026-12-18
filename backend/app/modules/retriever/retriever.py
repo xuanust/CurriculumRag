@@ -1,113 +1,201 @@
-"""检索器：BM25 稀疏检索 + RRF 融合 + 版本过滤。
-
-MVP 说明：
-- 向量检索留接口（需嵌入 API），未配置时降级纯 BM25（方案 §7.3 降级链）。
-- 版本隔离：hard filter 按 grade。
-"""
+"""HybridRetriever: grade-isolated dense + BM25 + RRF fusion (§4.6)."""
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
+from typing import Any
 
-import jieba
-from rank_bm25 import BM25Okapi
+from sqlalchemy.orm import Session
 
-from app.db.models import Chunk
+from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
+from app.modules.retriever.index import ChunkMeta, IndexManager, get_index_manager
+from app.providers.base import ProviderError
+from app.providers.embed import EmbedProvider
+
+logger = get_logger(__name__)
+
+
+class RetrieveUnavailableError(Exception):
+    """Raised when both dense and sparse retrieval paths fail."""
 
 
 @dataclass
-class Hit:
+class Candidate:
     chunk_id: int
-    score: float
+    block_id: int
+    chunk_type: str
     text: str
+    structured_json: dict[str, Any] | None
+    major: str
     grade: int
     doc_code: str
-    chunk_type: str
+    doc_title: str
     page_no: int
-    table_no: str | None
     row_no: int | None
+    table_no: str | None
     course_code: str | None
-    is_subtotal: bool
-    structured_json: str | None
+    module_code: str | None
+    has_inherited: int
+    is_subtotal: int
+    path: str
+    heading: str
+    char_start: int | None
+    char_end: int | None
+    dense_rank: int | None = None
+    sparse_rank: int | None = None
+    dense_score: float = 0.0
+    bm25_raw_score: float = 0.0
+    rrf_score: float = 0.0
+    rerank_score: float | None = None
+    source: str = "both"  # dense | sparse | both
 
 
-def tokenize(text: str) -> list[str]:
-    text = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", " ", text)
-    toks = [t for t in jieba.lcut(text) if t.strip()]
-    return toks
-
-
-# chunk_type 权重：结构化课程表行 > 表头 > 正文 > 句子/普通表
-CHUNK_TYPE_WEIGHT = {
-    "table_row": 2.5,
-    "table_header": 1.5,
-    "prose": 1.0,
-    "clause": 0.7,
-    "table_note": 0.7,
-}
+@dataclass
+class RetrieveResult:
+    candidates: list[Candidate] = field(default_factory=list)
+    mode: str = "hybrid"  # hybrid | sparse_only | dense_only
+    degraded: list[str] = field(default_factory=list)
 
 
 class HybridRetriever:
-    def __init__(self, db_session, grade: int | None = None) -> None:
-        self.s = db_session
-        self.grade = grade
-        self._index: list[Chunk] = []
-        self._bm25: BM25Okapi | None = None
-        self._build()
+    """Combines numpy cosine similarity and raw BM25Okapi via RRF."""
 
-    def _build(self) -> None:
-        q = self.s.query(Chunk)
-        if self.grade:
-            q = q.filter(Chunk.grade == self.grade)
-        self._index = q.all()
-        if self._index:
-            corpus = [tokenize(c.text) for c in self._index]
-            self._bm25 = BM25Okapi(corpus)
+    def __init__(
+        self,
+        embed_provider: EmbedProvider | None = None,
+        index_manager: IndexManager | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.embed_provider = embed_provider or EmbedProvider(self.settings)
+        self.index_manager = index_manager or get_index_manager()
 
-    def search(self, query: str, top_k: int = 20) -> list[Hit]:
-        if not self._index or self._bm25 is None:
-            return []
-        toks = tokenize(query)
-        scores = self._bm25.get_scores(toks)
-        # 按 chunk_type 加权：结构化课程行优先
-        weighted = []
-        for i, c in enumerate(self._index):
-            w = CHUNK_TYPE_WEIGHT.get(c.chunk_type, 1.0)
-            weighted.append(scores[i] * w)
-        ranked = sorted(range(len(weighted)), key=lambda i: weighted[i], reverse=True)[:top_k]
-        hits: list[Hit] = []
-        for i in ranked:
-            c = self._index[i]
-            hits.append(Hit(
-                chunk_id=c.id, score=float(weighted[i]), text=c.text, grade=c.grade,
-                doc_code=c.doc_code, chunk_type=c.chunk_type, page_no=c.page_no,
-                table_no=c.table_no, row_no=c.row_no, course_code=c.course_code,
-                is_subtotal=bool(c.is_subtotal), structured_json=c.structured_json,
-            ))
-        return hits
+    async def retrieve(
+        self,
+        db: Session,
+        query: str,
+        *,
+        major: str,
+        grade: int,
+        include_unanswerable: bool = False,
+        retrieval_mode: str = "hybrid",  # hybrid | dense_only | sparse_only
+        top_k: int | None = None,
+        entity_codes: list[str] | None = None,
+    ) -> RetrieveResult:
+        part = self.index_manager.get_partition(
+            db, major, grade, include_unanswerable=include_unanswerable
+        )
+        if not part.chunks:
+            return RetrieveResult(candidates=[], mode=retrieval_mode, degraded=[])
 
+        fused_k = top_k or self.settings.fused_top_k
+        degraded: list[str] = []
+        dense_hits: list[tuple[ChunkMeta, float]] = []
+        sparse_hits: list[tuple[ChunkMeta, float]] = []
+        dense_failed = False
+        sparse_failed = False
 
-def rrf_fuse(ranked_lists: list[list[Hit]], k: int = 60, top_k: int = 20) -> list[Hit]:
-    """Reciprocal Rank Fusion。"""
-    scores: dict[int, float] = {}
-    meta: dict[int, Hit] = {}
-    for lst in ranked_lists:
-        for rank, hit in enumerate(lst):
-            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (k + rank + 1)
-            meta[hit.chunk_id] = hit
-    fused = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
-    out = []
-    for cid, sc in fused:
-        h = meta[cid]
-        h.score = sc
-        out.append(h)
-    return out
+        # 1. Dense channel
+        if retrieval_mode in ("hybrid", "dense_only"):
+            if part.matrix is None or not self.embed_provider.available:
+                dense_failed = True
+                if retrieval_mode == "hybrid":
+                    degraded.append("sparse_only")
+            else:
+                try:
+                    qvec = await self.embed_provider.embed_query(query)
+                    dense_hits = self.index_manager.search_dense(
+                        part, qvec, top_k=self.settings.top_k_dense
+                    )
+                except ProviderError as exc:
+                    logger.warning("Dense retrieval failed: %s", exc.message)
+                    dense_failed = True
+                    if retrieval_mode == "hybrid":
+                        degraded.append("sparse_only")
 
+        # 2. Sparse channel
+        if retrieval_mode in ("hybrid", "sparse_only"):
+            try:
+                sparse_hits = self.index_manager.search_sparse(
+                    db, part, query, top_k=self.settings.top_k_sparse
+                )
+            except Exception as exc:
+                logger.warning("Sparse retrieval failed: %s", exc)
+                sparse_failed = True
 
-def max_score_norm(hits: list[Hit]) -> list[Hit]:
-    if not hits:
-        return hits
-    mx = max(h.score for h in hits) or 1.0
-    for h in hits:
-        h.score = h.score / mx
-    return hits
+        if retrieval_mode == "hybrid" and dense_failed and sparse_failed:
+            raise RetrieveUnavailableError("Dense and sparse channels both failed")
+        if retrieval_mode == "dense_only" and dense_failed:
+            raise RetrieveUnavailableError("Dense channel unavailable")
+        if retrieval_mode == "sparse_only" and sparse_failed:
+            raise RetrieveUnavailableError("Sparse channel unavailable")
+
+        # 3. RRF Fusion (rank-only, preserving raw BM25 score separately)
+        rrf_k = self.settings.rrf_k
+        by_id: dict[int, Candidate] = {}
+
+        def _ensure(m: ChunkMeta) -> Candidate:
+            if m.chunk_id not in by_id:
+                by_id[m.chunk_id] = Candidate(
+                    chunk_id=m.chunk_id,
+                    block_id=m.block_id,
+                    chunk_type=m.chunk_type,
+                    text=m.text,
+                    structured_json=m.structured_json,
+                    major=m.major,
+                    grade=m.grade,
+                    doc_code=m.doc_code,
+                    doc_title=m.doc_title,
+                    page_no=m.page_no,
+                    row_no=m.row_no,
+                    table_no=m.table_no,
+                    course_code=m.course_code,
+                    module_code=m.module_code,
+                    has_inherited=m.has_inherited,
+                    is_subtotal=m.is_subtotal,
+                    path=m.path,
+                    heading=m.heading,
+                    char_start=m.char_start,
+                    char_end=m.char_end,
+                )
+            return by_id[m.chunk_id]
+
+        for rank, (m, dscore) in enumerate(dense_hits, start=1):
+            c = _ensure(m)
+            c.dense_rank = rank
+            c.dense_score = dscore
+            c.rrf_score += 1.0 / (rrf_k + rank)
+
+        for rank, (m, bscore) in enumerate(sparse_hits, start=1):
+            c = _ensure(m)
+            c.sparse_rank = rank
+            c.bm25_raw_score = bscore
+            c.rrf_score += 1.0 / (rrf_k + rank)
+
+        # Optional exact course_code boost in SQL/partition for normalized entities
+        if entity_codes:
+            code_set = set(entity_codes)
+            for m in part.chunks:
+                if m.course_code and m.course_code in code_set:
+                    c = _ensure(m)
+                    c.rrf_score += 0.02
+
+        for c in by_id.values():
+            if c.dense_rank is not None and c.sparse_rank is not None:
+                c.source = "both"
+            elif c.dense_rank is not None:
+                c.source = "dense"
+            else:
+                c.source = "sparse"
+
+        ranked = sorted(by_id.values(), key=lambda x: x.rrf_score, reverse=True)
+        effective_mode = (
+            "sparse_only"
+            if ("sparse_only" in degraded or retrieval_mode == "sparse_only")
+            else retrieval_mode
+        )
+        return RetrieveResult(
+            candidates=ranked[:fused_k],
+            mode=effective_mode,
+            degraded=degraded,
+        )

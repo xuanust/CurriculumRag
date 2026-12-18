@@ -1,84 +1,511 @@
-"""断言校验：核对答案中的数字是否能在证据中回溯（MVP 规则版）。
-
-方案 §6.4.3 / 附录 B-6：
-- 答案数字必须在证据数字中（4 与 4.0 视为相等）；
-- 数字来自"小计"行而断言用作要求学分 → subtotal_misuse（unsupported）。
-"""
+"""Assertion-level support verifier (§4.9 + §6.1)."""
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field as dc_field
+from typing import Any
 
-# 「要求/多少学分」类语义关键词，用于判定小计误用
-_CREDIT_DEMAND_HINTS = ["要求", "需要", "应修", "毕业", "多少学分", "学分要求", "要求学分"]
+import jieba.analyse
+from sqlalchemy.orm import Session
 
-_CITE_RE = re.compile(r"\[\d+\]")
+from app.core.config import Settings, get_settings
+from app.core.errors import (
+    R_UNSUPPORTED_ENTITY,
+    R_UNSUPPORTED_NUMBER,
+    R_WEAK_EVIDENCE,
+)
+from app.core.logging import get_logger
+from app.core.prompts import CLAUSE_EXTRACT_PROMPT
+from app.db.models import Course
+from app.modules.normalizer.normalizer import CourseNormalizer
+from app.modules.retriever.index import tokenize_for_bm25
+from app.modules.retriever.retriever import Candidate
+from app.providers.base import ProviderError
+from app.providers.llm import LLMProvider
+
+logger = get_logger(__name__)
+
+_NUM_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"(\d+(?:\.\d+)?)\s*学分"), "credit"),
+    (re.compile(r"(\d+)\s*学时"), "hours"),
+    (re.compile(r"第\s*([一二三四五六七八九十\d]+)\s*学期"), "semester"),
+    (re.compile(r"(\d+)\s*门课程?"), "course_count"),
+]
+_HEDGE_WORDS = ("约", "大约", "约为", "大概", "左右", "上下", "近", "估计")
+_DEMAND_RE = re.compile(r"(要求|需修|应修|修满|毕业要求|最低).*?学分")
+_CLARIFY_RE = re.compile(r"(选课池|非要求|不是要求|列出课程.*之和|不是毕业要求)")
+_SENTENCE_RE = re.compile(r"[^。！？；\n]+[。！？；]?")
+_CN_NUM_MAP = {
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+
+
+def _to_number(raw: str) -> float | None:
+    s = raw.strip()
+    if s in _CN_NUM_MAP:
+        return float(_CN_NUM_MAP[s])
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _sentence_of(text: str, pos: int) -> str:
+    for m in _SENTENCE_RE.finditer(text):
+        if m.start() <= pos < m.end():
+            return m.group(0).strip()
+    return text.strip()
+
+
+def _extract_unit_numbers_from_text(text: str, field_type: str) -> list[float]:
+    vals: list[float] = []
+    for pat, ftype in _NUM_PATTERNS:
+        if ftype != field_type:
+            continue
+        for m in pat.finditer(text):
+            v = _to_number(m.group(1))
+            if v is not None:
+                vals.append(v)
+    return vals
+
+
+def _extract_field_values_from_chunk(cand: Candidate, field_type: str) -> list[float]:
+    vals: list[float] = []
+    if cand.chunk_type == "table_row" and cand.structured_json:
+        sjson = cand.structured_json
+        if field_type == "credit":
+            raw = str(sjson.get("学分") or "")
+            m = re.search(r"\d+(?:\.\d+)?", raw)
+            if m:
+                vals.append(float(m.group(0)))
+        elif field_type == "hours":
+            for key in ("总学时", "学时-理论", "学时-实验", "学时-实践实验"):
+                raw = str(sjson.get(key) or "")
+                for num_s in re.findall(r"\d+", raw):
+                    vals.append(float(num_s))
+            # Also include total sum if "32+15"
+            tot = str(sjson.get("总学时") or "")
+            if "+" in tot:
+                parts = [int(x) for x in re.findall(r"\d+", tot)]
+                if len(parts) >= 2:
+                    vals.append(float(sum(parts)))
+        elif field_type == "semester":
+            raw = str(sjson.get("开课学期") or "")
+            m = re.search(r"\d+", raw)
+            if m:
+                vals.append(float(m.group(0)))
+            else:
+                for cn, num in _CN_NUM_MAP.items():
+                    if cn in raw:
+                        vals.append(float(num))
+    # Always supplement with unit-regex match in chunk text (covers prose & table_note)
+    vals.extend(_extract_unit_numbers_from_text(cand.text, field_type))
+    return vals
 
 
 @dataclass
-class Verdict:
-    passed: bool
-    unsupported_numbers: list[str] = field(default_factory=list)
-    subtotal_misuse: bool = False
+class AssertionItem:
+    text: str
+    type: str  # numeric | entity | clause
+    field: str = ""
+    value: float | None = None
+    course_code: str | None = None
+    keywords: list[str] = dc_field(default_factory=list)
+    sentence: str = ""
+    span: tuple[int, int] = (0, 0)
+    hedged: bool = False
+    verdict: str = "supported"  # supported | weak | unsupported
     reason: str = ""
+    evidence_id: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "type": self.type,
+            "verdict": self.verdict,
+            "reason": self.reason,
+            "evidence_id": self.evidence_id,
+        }
 
 
-def _numbers(text: str) -> list[tuple[str, float]]:
-    """返回 [(原始串, 浮点值)]，用于比较与回显。跳过年份（19xx/20xx）。"""
-    out: list[tuple[str, float]] = []
-    for m in re.finditer(r"\d+(?:\.\d+)?", text or ""):
-        raw = m.group()
-        if re.fullmatch(r"(?:19|20)\d{2}", raw):
-            continue  # 年份/年级不作为需核对的事实数字
-        try:
-            out.append((raw, float(raw)))
-        except ValueError:
-            pass
-    return out
+@dataclass
+class VerifyResult:
+    assertions: list[AssertionItem] = dc_field(default_factory=list)
+    unsupported_numeric: int = 0
+    unsupported_entity: int = 0
+    unsupported_clause: int = 0
+    weak_count: int = 0
+    weak_ratio: float = 0.0
+    action: str = "pass"  # pass | degrade | refuse
+    code: str | None = None
+    banner: str | None = None
+    subtotal_misuse: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "code": self.code,
+            "banner": self.banner,
+            "assertions": [a.to_dict() for a in self.assertions],
+            "unsupported_numeric": self.unsupported_numeric,
+            "unsupported_entity": self.unsupported_entity,
+            "unsupported_clause": self.unsupported_clause,
+            "weak_count": self.weak_count,
+            "weak_ratio": round(self.weak_ratio, 4),
+            "subtotal_misuse": self.subtotal_misuse,
+        }
 
 
 class AssertionVerifier:
-    def __init__(self, require_credit_agree: bool = True) -> None:
-        self.require_credit_agree = require_credit_agree
+    """Extracts and back-checks numeric, entity, and clause assertions (§6.1)."""
 
-    def back_check(self, answer: str, evidence_hits: list) -> Verdict:
-        """回查：答案数字 ⊆ 证据数字；小计数字作要求学分 → subtotal_misuse。"""
-        # 移除引用标记，避免 [1] 被当成数字
-        clean_answer = _CITE_RE.sub("", answer or "")
+    def __init__(
+        self,
+        llm_provider: LLMProvider | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.llm = llm_provider or LLMProvider(self.settings)
 
-        ev_all: set[float] = set()
-        ev_non_subtotal: set[float] = set()
-        subtotal_nums: set[float] = set()
-        for h in evidence_hits:
-            nums = {v for _, v in _numbers(h.text)}
-            ev_all |= nums
-            if getattr(h, "is_subtotal", False):
-                subtotal_nums |= nums
+    def _extract_numeric(self, answer: str) -> list[AssertionItem]:
+        out: list[AssertionItem] = []
+        for pat, ftype in _NUM_PATTERNS:
+            for m in pat.finditer(answer):
+                val = _to_number(m.group(1))
+                if val is None:
+                    continue
+                ctx_win = answer[max(0, m.start() - 3) : min(len(answer), m.end() + 3)]
+                hedged = any(h in ctx_win for h in _HEDGE_WORDS)
+                out.append(
+                    AssertionItem(
+                        text=m.group(0),
+                        type="numeric",
+                        field=ftype,
+                        value=val,
+                        sentence=_sentence_of(answer, m.start()),
+                        span=m.span(),
+                        hedged=hedged,
+                    )
+                )
+        return out
+
+    def _extract_entities(
+        self,
+        db: Session,
+        answer: str,
+        *,
+        major: str,
+        grade: int,
+        normalizer: CourseNormalizer | None = None,
+    ) -> list[AssertionItem]:
+        norm = normalizer or CourseNormalizer(db=db, settings=self.settings)
+        hits = norm.scan_known_entities(answer, grade, major=major)
+        out: list[AssertionItem] = []
+        for h in hits:
+            pos = answer.find(h.surface)
+            sent = _sentence_of(answer, max(0, pos))
+            out.append(
+                AssertionItem(
+                    text=h.surface,
+                    type="entity",
+                    course_code=h.course_code,
+                    sentence=sent,
+                    span=(max(0, pos), max(0, pos) + len(h.surface)),
+                )
+            )
+        return out
+
+    async def _extract_clauses(
+        self, answer: str, covered_sentences: set[str]
+    ) -> list[AssertionItem]:
+        residual = [
+            m.group(0).strip()
+            for m in _SENTENCE_RE.finditer(answer)
+            if m.group(0).strip() and m.group(0).strip() not in covered_sentences
+        ]
+        # Skip short boilerplate refusal/disclaimer sentences
+        residual = [
+            s
+            for s in residual
+            if len(s) >= 8 and "未能在培养方案中找到相关依据" not in s
+        ]
+        if not residual or not self.llm.available:
+            return []
+
+        prompt = CLAUSE_EXTRACT_PROMPT.format(
+            answer=answer, residual_sentences="\n".join(residual)
+        )
+        try:
+            resp = await self.llm.chat(
+                [{"role": "user", "content": prompt}],
+                temperature=0.0,
+                max_tokens=400,
+                timeout_read=10.0,
+            )
+            raw = resp.content.strip()
+            m = re.search(r"\[.*\]", raw, re.DOTALL)
+            if not m:
+                return []
+            items = json.loads(m.group(0))
+            out: list[AssertionItem] = []
+            for item in items:
+                if not isinstance(item, dict) or not item.get("text"):
+                    continue
+                kws = [str(k) for k in (item.get("keywords") or []) if str(k).strip()]
+                out.append(
+                    AssertionItem(
+                        text=str(item["text"]),
+                        type="clause",
+                        keywords=kws,
+                        sentence=str(item["text"]),
+                    )
+                )
+            return out
+        except (ProviderError, json.JSONDecodeError, Exception) as exc:
+            logger.warning("Clause extraction skipped due to error: %s", exc)
+            return []
+
+    def _back_check_numeric(
+        self,
+        a: AssertionItem,
+        cited_items: list[tuple[int, Candidate]],
+        entity_assertions: list[AssertionItem],
+    ) -> None:
+        tol = self.settings.numeric_tolerance
+        # Entity-chunk binding: if same sentence mentions specific course(s), restrict pool
+        bound_codes = {
+            e.course_code
+            for e in entity_assertions
+            if e.sentence == a.sentence and e.course_code
+        }
+        pool = [
+            (eid, c)
+            for eid, c in cited_items
+            if not bound_codes or (c.course_code in bound_codes)
+        ]
+
+        hits: list[tuple[int, float, int]] = []
+        for eid, cand in pool:
+            cand_vals = _extract_field_values_from_chunk(cand, a.field)
+            for v in cand_vals:
+                if a.value is not None and abs(v - a.value) <= tol:
+                    hits.append((eid, v, cand.is_subtotal))
+                    break
+
+        if not hits:
+            a.verdict = "unsupported"
+            a.reason = "number_not_found_in_bound_evidence"
+            return
+
+        if (
+            all(h[2] == 1 for h in hits)
+            and _DEMAND_RE.search(a.sentence)
+            and not _CLARIFY_RE.search(a.sentence)
+        ):
+            a.verdict = "unsupported"
+            a.reason = "subtotal_misuse"
+            a.evidence_id = hits[0][0]
+            return
+
+        if a.hedged:
+            a.verdict = "weak"
+            a.reason = "hedged_numeric"
+            a.evidence_id = hits[0][0]
+            return
+
+        a.verdict = "supported"
+        a.evidence_id = hits[0][0]
+
+    def _back_check_entity(
+        self,
+        db: Session,
+        a: AssertionItem,
+        cited_items: list[tuple[int, Candidate]],
+        *,
+        major: str,
+        grade: int,
+    ) -> None:
+        if not a.course_code:
+            a.verdict = "unsupported"
+            a.reason = "unknown_entity"
+            return
+
+        for eid, c in cited_items:
+            if c.course_code == a.course_code or a.text in c.text:
+                a.verdict = "supported"
+                a.evidence_id = eid
+                return
+
+        exists = (
+            db.query(Course.id)
+            .filter(
+                Course.major == major,
+                Course.grade == grade,
+                Course.course_code == a.course_code,
+            )
+            .first()
+        )
+        if exists:
+            a.verdict = "weak"
+            a.reason = "entity_in_plan_not_in_cited_chunk"
+        else:
+            a.verdict = "unsupported"
+            a.reason = "entity_not_in_plan"
+
+    def _back_check_clause(
+        self,
+        a: AssertionItem,
+        cited_items: list[tuple[int, Candidate]],
+    ) -> None:
+        kws = set(a.keywords)
+        if not kws:
+            kws = set(jieba.analyse.extract_tags(a.text, topK=8))
+        if not kws:
+            kws = set(tokenize_for_bm25(a.text))
+        if not kws:
+            a.verdict = "supported"
+            return
+
+        best_cov = 0.0
+        best_eid: int | None = None
+        for eid, c in cited_items:
+            ctokens = set(tokenize_for_bm25(c.text))
+            # Check substring presence as well for multi-word tags
+            matched = sum(1 for kw in kws if (kw.lower() in ctokens) or (kw in c.text))
+            cov = matched / len(kws)
+            if cov > best_cov:
+                best_cov = cov
+                best_eid = eid
+
+        a.evidence_id = best_eid
+        if best_cov >= self.settings.clause_keyword_coverage:
+            a.verdict = "supported"
+        elif best_cov >= 0.40:
+            a.verdict = "weak"
+            a.reason = f"partial_clause_coverage:{best_cov:.2f}"
+        else:
+            a.verdict = "unsupported"
+            a.reason = f"low_clause_coverage:{best_cov:.2f}"
+
+    async def verify(
+        self,
+        db: Session,
+        answer: str,
+        cited_candidates: list[tuple[int, Candidate]],
+        *,
+        major: str,
+        grade: int,
+        normalizer: CourseNormalizer | None = None,
+        mode: str | None = None,
+        expected_credit_numbers: list[float] | None = None,
+    ) -> VerifyResult:
+        """Run rule + optional model assertion extraction and asymmetric verdict check."""
+        eff_mode = mode or self.settings.verifier_mode
+
+        # Credit-mode deterministic verification (§6.4.3)
+        if expected_credit_numbers is not None:
+            num_assertions = self._extract_numeric(answer)
+            for a in num_assertions:
+                if a.value is not None and any(
+                    abs(a.value - exp) < 0.01 for exp in expected_credit_numbers
+                ):
+                    a.verdict = "supported"
+                else:
+                    a.verdict = "unsupported"
+                    a.reason = "credit_number_mismatch"
+            uns_num = sum(1 for a in num_assertions if a.verdict == "unsupported")
+            if uns_num > 0:
+                return VerifyResult(
+                    assertions=num_assertions,
+                    unsupported_numeric=uns_num,
+                    action="refuse",
+                    code=R_UNSUPPORTED_NUMBER,
+                    banner="转述数字与系统计算结果不一致",
+                )
+            return VerifyResult(assertions=num_assertions, action="pass")
+
+        num_asr = self._extract_numeric(answer)
+        ent_asr = self._extract_entities(
+            db, answer, major=major, grade=grade, normalizer=normalizer
+        )
+        covered_sents = {a.sentence for a in num_asr + ent_asr if a.sentence}
+        clause_asr: list[AssertionItem] = []
+        if eff_mode in ("model", "hybrid"):
+            clause_asr = await self._extract_clauses(answer, covered_sents)
+
+        all_asr = (num_asr + ent_asr + clause_asr)[: self.settings.max_assertions_check]
+
+        for a in all_asr:
+            if a.type == "numeric":
+                self._back_check_numeric(a, cited_candidates, ent_asr)
+            elif a.type == "entity":
+                self._back_check_entity(db, a, cited_candidates, major=major, grade=grade)
             else:
-                ev_non_subtotal |= nums
+                self._back_check_clause(a, cited_candidates)
 
-        ans_nums = _numbers(clean_answer)
-        if not ans_nums:
-            return Verdict(True)
+        uns_num = sum(1 for a in all_asr if a.type == "numeric" and a.verdict == "unsupported")
+        uns_ent = sum(1 for a in all_asr if a.type == "entity" and a.verdict == "unsupported")
+        uns_cls = sum(1 for a in all_asr if a.type == "clause" and a.verdict == "unsupported")
+        weak = sum(1 for a in all_asr if a.verdict == "weak")
+        subtotal_misuse = any(a.reason == "subtotal_misuse" for a in all_asr)
+        weak_ratio = (weak + uns_cls) / max(1, len(all_asr))
 
-        raw_by_val: dict[float, str] = {v: r for r, v in ans_nums}
-        unsupported: list[tuple[str, float]] = [(r, v) for r, v in ans_nums if v not in ev_all]
-        # 小计误用：数字仅出现在小计行（不在任何非小计证据），且问题为「要求学分」语义
-        subtotal_used = [v for _, v in ans_nums if v in subtotal_nums and v not in ev_non_subtotal]
-
-        is_credit_demand = any(k in (answer or "") for k in _CREDIT_DEMAND_HINTS)
-        if subtotal_used and is_credit_demand:
-            return Verdict(
-                False,
-                unsupported_numbers=[raw_by_val.get(v, str(v)) for v in subtotal_used],
-                subtotal_misuse=True,
-                reason="答案将小计行数字作为要求学分依据",
+        if uns_num > 0:
+            return VerifyResult(
+                assertions=all_asr,
+                unsupported_numeric=uns_num,
+                unsupported_entity=uns_ent,
+                unsupported_clause=uns_cls,
+                weak_count=weak,
+                weak_ratio=weak_ratio,
+                action="refuse",
+                code=R_UNSUPPORTED_NUMBER,
+                banner="答案包含未在原文中核实的数字",
+                subtotal_misuse=subtotal_misuse,
             )
 
-        if unsupported:
-            return Verdict(
-                False,
-                unsupported_numbers=[r for r, _ in unsupported],
-                reason="答案含无法在证据中核对的数字",
+        if uns_ent > 0:
+            return VerifyResult(
+                assertions=all_asr,
+                unsupported_numeric=uns_num,
+                unsupported_entity=uns_ent,
+                unsupported_clause=uns_cls,
+                weak_count=weak,
+                weak_ratio=weak_ratio,
+                action="degrade",
+                code=R_UNSUPPORTED_ENTITY,
+                banner="答案包含未在原文中核实的课程实体",
             )
-        return Verdict(True)
+
+        if weak_ratio > self.settings.weak_ratio_threshold:
+            return VerifyResult(
+                assertions=all_asr,
+                unsupported_numeric=uns_num,
+                unsupported_entity=uns_ent,
+                unsupported_clause=uns_cls,
+                weak_count=weak,
+                weak_ratio=weak_ratio,
+                action="degrade",
+                code=R_WEAK_EVIDENCE,
+                banner="以下内容依据不充分，请核对原文引用卡片",
+            )
+
+        return VerifyResult(
+            assertions=all_asr,
+            unsupported_numeric=0,
+            unsupported_entity=0,
+            unsupported_clause=uns_cls,
+            weak_count=weak,
+            weak_ratio=weak_ratio,
+            action="pass",
+        )
