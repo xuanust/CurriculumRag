@@ -22,34 +22,66 @@ export class ApiError extends Error {
   }
 }
 
-const ADMIN_TOKEN_KEY = 'crag_admin_token'
+const ACCESS_TOKEN_KEY = 'crag_access_token'
+const REMEMBER_KEY = 'crag_remember_me'
 
-export function getStoredAdminToken(): string {
-  return sessionStorage.getItem(ADMIN_TOKEN_KEY) || ''
+export function getStoredAccessToken(): string {
+  return localStorage.getItem(ACCESS_TOKEN_KEY) || sessionStorage.getItem(ACCESS_TOKEN_KEY) || ''
 }
 
-export function setStoredAdminToken(token: string): void {
+export function isRememberMeEnabled(): boolean {
+  return localStorage.getItem(REMEMBER_KEY) === 'true'
+}
+
+export function setStoredAccessToken(token: string, rememberMe = false): void {
+  localStorage.removeItem(ACCESS_TOKEN_KEY)
+  sessionStorage.removeItem(ACCESS_TOKEN_KEY)
   const clean = token.trim()
   if (clean) {
-    sessionStorage.setItem(ADMIN_TOKEN_KEY, clean)
+    if (rememberMe) {
+      localStorage.setItem(ACCESS_TOKEN_KEY, clean)
+    } else {
+      sessionStorage.setItem(ACCESS_TOKEN_KEY, clean)
+    }
+    localStorage.setItem(REMEMBER_KEY, String(rememberMe))
   } else {
-    sessionStorage.removeItem(ADMIN_TOKEN_KEY)
+    localStorage.removeItem(REMEMBER_KEY)
   }
 }
 
-let unauthorizedHandler: (() => void) | null = null
+export function clearStoredAccessToken(): void {
+  localStorage.removeItem(ACCESS_TOKEN_KEY)
+  sessionStorage.removeItem(ACCESS_TOKEN_KEY)
+}
 
-export function registerUnauthorizedHandler(fn: () => void): void {
+type UnauthorizedHandler = (code: string, message: string) => void
+type ForbiddenHandler = (message: string) => void
+
+let unauthorizedHandler: UnauthorizedHandler | null = null
+let forbiddenHandler: ForbiddenHandler | null = null
+
+export function registerUnauthorizedHandler(fn: UnauthorizedHandler): void {
   unauthorizedHandler = fn
+}
+
+export function registerForbiddenHandler(fn: ForbiddenHandler): void {
+  forbiddenHandler = fn
+}
+
+export function notifyUnauthorized(code: string, message: string): void {
+  if (unauthorizedHandler) {
+    unauthorizedHandler(code, message)
+  }
 }
 
 export interface FetchOptions extends Omit<RequestInit, 'body'> {
   body?: unknown
+  skipUnauthorizedHandler?: boolean
 }
 
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
   const headers = new Headers(options.headers || {})
-  const token = getStoredAdminToken()
+  const token = getStoredAccessToken()
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`)
   }
@@ -88,9 +120,19 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
     } catch {
       // non-JSON response
     }
-    if (resp.status === 401 && unauthorizedHandler) {
-      unauthorizedHandler()
+
+    const isAuthSubmit = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register')
+    if (
+      resp.status === 401 &&
+      !options.skipUnauthorizedHandler &&
+      !isAuthSubmit &&
+      code !== 'INVALID_OLD_PASSWORD'
+    ) {
+      notifyUnauthorized(code, message)
+    } else if (resp.status === 403 && forbiddenHandler && !isAuthSubmit) {
+      forbiddenHandler(message)
     }
+
     throw new ApiError(resp.status, code, message, detail, traceId)
   }
 

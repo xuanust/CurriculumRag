@@ -446,3 +446,79 @@ export interface DepsHealthResponse {
   embedding: { reachable: boolean; latency_ms?: number; model?: string; error?: string }
   rerank: { reachable: boolean; latency_ms?: number; model?: string; error?: string }
 }
+
+export type UserRole = 'user' | 'admin' | 'super_admin'
+
+export interface PublicKeyResponse {
+  key_id: string
+  public_key_pem: string
+  algorithm: string
+}
+
+export interface UserProfile {
+  id: number
+  username: string
+  display_name: string | null
+  role: UserRole
+  default_major: string | null
+  default_enrollment_ym: string | null
+  is_active: boolean
+  last_login_at: string | null
+  created_at: string
+}
+
+export interface AuthResponse {
+  access_token: string
+  token_type: string
+  expires_in: number
+  user: UserProfile
+}
+
+export interface MeResponse {
+  user: UserProfile
+  available_majors: string[]
+}
+
+export interface MasterKeyResponse {
+  register_key: string
+  updated_at: string
+  updated_by_username: string | null
+}
+
+export interface AdminUserItem {
+  id: number
+  username: string
+  display_name: string | null
+  role: UserRole
+  default_major: string | null
+  default_enrollment_ym: string | null
+  is_active: boolean
+  failed_login_attempts: number
+  locked_until: string | null
+  last_login_at: string | null
+  created_at: string
+}
+
+export interface AdminUserListResponse {
+  total: number
+  items: AdminUserItem[]
+}
+
+export interface SessionListItem {
+  session_key: string
+  major: string
+  enrollment_ym: string | null
+  grade: number | null
+  title: string
+  turn_count: number
+  created_at: string
+  last_active_at: string
+}
+
+export interface LatestCreditResponse {
+  has_data: boolean
+  major: string | null
+  grade: number | null
+  rows: PasteTranscriptRow[]
+  summary: CreditAnalyzeResponse | null
+}

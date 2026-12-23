@@ -2,7 +2,7 @@
   <header class="crag-header">
     <div class="header-main">
       <div class="header-left">
-        <router-link to="/" class="brand">
+        <router-link :to="authStore.defaultHomePath" class="brand">
           <span class="brand-badge">CRAG</span>
           <span class="brand-title">课程培养方案智能问答与学分分析系统</span>
         </router-link>
@@ -20,112 +20,157 @@
       </div>
 
       <div class="header-right">
-        <el-popover placement="bottom-end" :width="340" trigger="click">
-          <template #reference>
-            <div class="health-pill" title="点击查看服务状态与外部模型依赖">
-              <span
-                class="status-dot"
-                :class="adminStore.health?.status === 'ok' ? 'ok' : 'warn'"
-              />
-              <span v-if="adminStore.health">
-                在线 {{ adminStore.health.documents_online }} 份 ·
-                {{ adminStore.health.chunks_embedded }}/{{ adminStore.health.chunks }} 切片
-              </span>
-              <span v-else>状态检查中...</span>
-            </div>
-          </template>
+        <!-- Admin-only diagnostics & workspace toggle -->
+        <template v-if="authStore.isAdmin">
+          <el-popover placement="bottom-end" :width="340" trigger="click">
+            <template #reference>
+              <div class="health-pill" title="点击查看服务状态与外部模型依赖">
+                <span
+                  class="status-dot"
+                  :class="adminStore.health?.status === 'ok' ? 'ok' : 'warn'"
+                />
+                <span v-if="adminStore.health">
+                  在线 {{ adminStore.health.documents_online }} 份 ·
+                  {{ adminStore.health.chunks_embedded }}/{{ adminStore.health.chunks }} 切片
+                </span>
+                <span v-else>状态检查中...</span>
+              </div>
+            </template>
 
-          <div class="health-pop">
-            <div class="pop-row">
-              <span class="pop-label">语料指纹 (corpus_hash)</span>
-              <code>{{ adminStore.health?.corpus_hash || '-' }}</code>
-            </div>
-            <div class="pop-row">
-              <span class="pop-label">向量矩阵 / BM25</span>
-              <span>
-                {{ adminStore.health?.vector_matrix || '-' }} /
-                {{ adminStore.health?.bm25 || '-' }}
-              </span>
-            </div>
-            <el-divider style="margin: 10px 0" />
-            <div class="pop-actions">
-              <el-button
-                size="small"
-                :loading="adminStore.depsLoading"
-                type="primary"
-                plain
-                @click="probeDeps"
-              >
-                探测外部模型依赖
-              </el-button>
-              <el-button size="small" @click="adminStore.fetchHealth()">刷新本地状态</el-button>
-            </div>
-            <div v-if="adminStore.depsHealth" class="deps-box">
-              <div class="dep-item">
-                <span>DeepSeek 生成</span>
-                <el-tag
-                  size="small"
-                  :type="adminStore.depsHealth.deepseek?.reachable ? 'success' : 'danger'"
-                >
-                  {{
-                    adminStore.depsHealth.deepseek?.reachable
-                      ? `正常 (${adminStore.depsHealth.deepseek.latency_ms}ms)`
-                      : '不可用'
-                  }}
-                </el-tag>
+            <div class="health-pop">
+              <div class="pop-row">
+                <span class="pop-label">语料指纹 (corpus_hash)</span>
+                <code>{{ adminStore.health?.corpus_hash || '-' }}</code>
               </div>
-              <div class="dep-item">
-                <span>百炼 Embedding</span>
-                <el-tag
-                  size="small"
-                  :type="adminStore.depsHealth.embedding?.reachable ? 'success' : 'danger'"
-                >
-                  {{
-                    adminStore.depsHealth.embedding?.reachable
-                      ? `正常 (${adminStore.depsHealth.embedding.latency_ms}ms)`
-                      : '不可用'
-                  }}
-                </el-tag>
+              <div class="pop-row">
+                <span class="pop-label">向量矩阵 / BM25</span>
+                <span>
+                  {{ adminStore.health?.vector_matrix || '-' }} /
+                  {{ adminStore.health?.bm25 || '-' }}
+                </span>
               </div>
-              <div class="dep-item">
-                <span>百炼 Rerank</span>
-                <el-tag
+              <el-divider style="margin: 10px 0" />
+              <div class="pop-actions">
+                <el-button
                   size="small"
-                  :type="adminStore.depsHealth.rerank?.reachable ? 'success' : 'danger'"
+                  :loading="adminStore.depsLoading"
+                  type="primary"
+                  plain
+                  @click="probeDeps"
                 >
-                  {{
-                    adminStore.depsHealth.rerank?.reachable
-                      ? `正常 (${adminStore.depsHealth.rerank.latency_ms}ms)`
-                      : '不可用'
-                  }}
-                </el-tag>
+                  探测外部模型依赖
+                </el-button>
+                <el-button size="small" @click="adminStore.fetchHealth()">刷新本地状态</el-button>
+              </div>
+              <div v-if="adminStore.depsHealth" class="deps-box">
+                <div class="dep-item">
+                  <span>DeepSeek 生成</span>
+                  <el-tag
+                    size="small"
+                    :type="adminStore.depsHealth.deepseek?.reachable ? 'success' : 'danger'"
+                  >
+                    {{
+                      adminStore.depsHealth.deepseek?.reachable
+                        ? `正常 (${adminStore.depsHealth.deepseek.latency_ms}ms)`
+                        : '不可用'
+                    }}
+                  </el-tag>
+                </div>
+                <div class="dep-item">
+                  <span>百炼 Embedding</span>
+                  <el-tag
+                    size="small"
+                    :type="adminStore.depsHealth.embedding?.reachable ? 'success' : 'danger'"
+                  >
+                    {{
+                      adminStore.depsHealth.embedding?.reachable
+                        ? `正常 (${adminStore.depsHealth.embedding.latency_ms}ms)`
+                        : '不可用'
+                    }}
+                  </el-tag>
+                </div>
+                <div class="dep-item">
+                  <span>百炼 Rerank</span>
+                  <el-tag
+                    size="small"
+                    :type="adminStore.depsHealth.rerank?.reachable ? 'success' : 'danger'"
+                  >
+                    {{
+                      adminStore.depsHealth.rerank?.reachable
+                        ? `正常 (${adminStore.depsHealth.rerank.latency_ms}ms)`
+                        : '不可用'
+                    }}
+                  </el-tag>
+                </div>
               </div>
             </div>
+          </el-popover>
+
+          <div class="debug-toggle" title="开启后显示查询改写与断言级校验详情">
+            <span class="debug-label">Debug 校验透视</span>
+            <el-switch
+              :model-value="adminStore.debugMode"
+              size="small"
+              @update:model-value="(v: string | number | boolean) => adminStore.setDebugMode(Boolean(v))"
+            />
           </div>
-        </el-popover>
 
-        <div class="debug-toggle" title="开启后显示查询改写与断言级校验详情">
-          <span class="debug-label">Debug 校验透视</span>
-          <el-switch
-            :model-value="adminStore.debugMode"
+          <el-button
+            v-if="isAdminRoute"
             size="small"
-            @update:model-value="(v: boolean) => adminStore.setDebugMode(v)"
-          />
-        </div>
+            plain
+            @click="router.push('/')"
+          >
+            <el-icon style="margin-right: 4px"><Monitor /></el-icon>
+            进入学生前台
+          </el-button>
+          <el-button
+            v-else
+            size="small"
+            type="primary"
+            plain
+            @click="router.push('/admin/documents')"
+          >
+            <el-icon style="margin-right: 4px"><Setting /></el-icon>
+            返回管理后台
+          </el-button>
+        </template>
 
-        <el-button
-          size="small"
-          :type="isAdminRoute ? 'primary' : 'default'"
-          plain
-          @click="router.push('/admin/documents')"
-        >
-          <el-icon style="margin-right: 4px"><Setting /></el-icon>
-          管理后台
-        </el-button>
+        <!-- Account Menu (All Roles) -->
+        <el-dropdown v-if="authStore.user" trigger="click" @command="handleAccountCommand">
+          <button type="button" class="user-trigger">
+            <el-icon><User /></el-icon>
+            <span class="user-name">
+              {{ authStore.user.display_name || authStore.user.username }}
+            </span>
+            <el-tag
+              size="small"
+              :type="
+                authStore.isSuperAdmin ? 'danger' : authStore.isAdmin ? 'warning' : 'primary'
+              "
+            >
+              {{ authStore.roleLabel }}
+            </el-tag>
+            <el-icon class="arrow-icon"><ArrowDown /></el-icon>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="profile">
+                <el-icon><EditPen /></el-icon>
+                <span>个人设置与修改密码</span>
+              </el-dropdown-item>
+              <el-dropdown-item divided command="logout">
+                <el-icon><SwitchButton /></el-icon>
+                <span>退出登录</span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
 
-    <div v-if="isAdminRoute" class="admin-subnav">
+    <!-- Admin Sub Navigation -->
+    <div v-if="authStore.isAdmin && isAdminRoute" class="admin-subnav">
       <div class="admin-subnav-inner">
         <div class="subnav-links">
           <router-link
@@ -156,31 +201,51 @@
           >
             评测对比与失败归因
           </router-link>
+          <router-link
+            v-if="authStore.isSuperAdmin"
+            to="/admin/users"
+            class="sub-link super-link"
+            :class="{ active: route.path === '/admin/users' }"
+          >
+            用户与密钥管理
+          </router-link>
         </div>
         <div class="subnav-right">
-          <el-tag size="small" :type="adminStore.adminToken ? 'success' : 'warning'">
-            {{ adminStore.adminToken ? '已配置 ADMIN_TOKEN' : '未配置密钥' }}
+          <el-tag size="small" :type="authStore.isSuperAdmin ? 'danger' : 'warning'" effect="plain">
+            {{ authStore.isSuperAdmin ? '主管理员工作台' : '管理员工作台' }}
           </el-tag>
-          <el-button size="small" link type="primary" @click="adminStore.openAuthDialog()">
-            设置/更换密钥
-          </el-button>
         </div>
       </div>
     </div>
+
+    <UserProfileDialog v-model="profileDialogVisible" />
   </header>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChatDotRound, DataAnalysis, Setting } from '@element-plus/icons-vue'
+import {
+  ArrowDown,
+  ChatDotRound,
+  DataAnalysis,
+  EditPen,
+  Monitor,
+  Setting,
+  SwitchButton,
+  User,
+} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import UserProfileDialog from '@/components/UserProfileDialog.vue'
 import { useAdminStore } from '@/stores/admin'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
 const adminStore = useAdminStore()
+const authStore = useAuthStore()
 
+const profileDialogVisible = ref(false)
 const isAdminRoute = computed(() => route.path.startsWith('/admin'))
 
 async function probeDeps() {
@@ -188,6 +253,16 @@ async function probeDeps() {
     await adminStore.fetchDepsHealth(true)
   } catch {
     ElMessage.error('外部依赖探测请求失败')
+  }
+}
+
+async function handleAccountCommand(cmd: string) {
+  if (cmd === 'profile') {
+    profileDialogVisible.value = true
+  } else if (cmd === 'logout') {
+    await authStore.logout()
+    ElMessage.success('已退出登录')
+    await router.replace('/login')
   }
 }
 </script>
@@ -322,6 +397,38 @@ async function probeDeps() {
   color: #475569;
 }
 
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.user-trigger:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+.user-name {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arrow-icon {
+  font-size: 12px;
+  color: #64748b;
+}
+
 .admin-subnav {
   background: #f8fafc;
   border-top: 1px solid #e2e8f0;
@@ -339,7 +446,7 @@ async function probeDeps() {
 .subnav-links {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
 }
 
 .sub-link {
@@ -359,6 +466,11 @@ async function probeDeps() {
   color: #1d4ed8;
   background: #dbeafe;
   font-weight: 600;
+}
+
+.sub-link.super-link.active {
+  color: #b91c1c;
+  background: #fee2e2;
 }
 
 .subnav-right {

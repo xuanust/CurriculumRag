@@ -1,4 +1,4 @@
-import { ApiError } from '@/api/http'
+import { ApiError, getStoredAccessToken, notifyUnauthorized } from '@/api/http'
 import type { ChatQueryRequest, CitationCard, VerifyPayload } from '@/types/api'
 
 export interface SSEHandlers {
@@ -69,9 +69,15 @@ export async function streamChatQuery(
   handlers: SSEHandlers,
   signal?: AbortSignal,
 ): Promise<void> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  const token = getStoredAccessToken()
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
   const resp = await fetch('/api/chat/query', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(req),
     signal,
   })
@@ -87,6 +93,9 @@ export async function streamChatQuery(
       }
     } catch {
       // ignore
+    }
+    if (resp.status === 401) {
+      notifyUnauthorized(code, message)
     }
     throw new ApiError(resp.status, code, message)
   }
