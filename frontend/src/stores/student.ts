@@ -5,7 +5,10 @@ import type {
   CreateSessionResponse,
   CreditAnalyzeResponse,
   DocumentSummary,
+  LatestCreditResponse,
   PasteTranscriptRow,
+  SessionListItem,
+  UserProfile,
   VersionRuleItem,
 } from '@/types/api'
 
@@ -18,16 +21,7 @@ export interface LocalSessionItem {
   createdAt: string
 }
 
-const STORAGE_KEY = 'crag_student_state_v2'
-
-function generateStudentHash(): string {
-  const bytes = new Uint8Array(6)
-  crypto.getRandomValues(bytes)
-  const hex = Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-  return `stu_${hex}`
-}
+const storageKey = (uid: number) => `crag_student_state_v3_u${uid}`
 
 interface PersistedStudentState {
   major: string
@@ -35,7 +29,6 @@ interface PersistedStudentState {
   resolvedGrade: number | null
   availableGrades: number[]
   versionRules: VersionRuleItem[]
-  studentHash: string
   transcriptRows: PasteTranscriptRow[]
   manualOverrides: Record<string, string>
   creditSummary: CreditAnalyzeResponse | null
@@ -44,9 +37,9 @@ interface PersistedStudentState {
   attachCreditToChat: boolean
 }
 
-function loadInitialState(): Partial<PersistedStudentState> {
+function loadUserCache(uid: number): Partial<PersistedStudentState> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(storageKey(uid))
     return raw ? (JSON.parse(raw) as Partial<PersistedStudentState>) : {}
   } catch {
     return {}
@@ -54,33 +47,33 @@ function loadInitialState(): Partial<PersistedStudentState> {
 }
 
 export const useStudentStore = defineStore('student', () => {
-  const init = loadInitialState()
+  const boundUserId = ref<number | null>(null)
+  const studentHash = ref<string>('')
 
-  const major = ref<string>(init.major || '软件工程')
-  const enrollmentYm = ref<string>(init.enrollmentYm || '2024-09')
-  const resolvedGrade = ref<number | null>(init.resolvedGrade ?? 2024)
-  const availableGrades = ref<number[]>(init.availableGrades || [2020, 2024])
-  const versionRules = ref<VersionRuleItem[]>(init.versionRules || [])
+  const major = ref<string>('软件工程')
+  const enrollmentYm = ref<string>('2024-09')
+  const resolvedGrade = ref<number | null>(2024)
+  const availableGrades = ref<number[]>([2020, 2024])
+  const versionRules = ref<VersionRuleItem[]>([])
   const availableMajors = ref<string[]>(['软件工程'])
 
-  const studentHash = ref<string>(init.studentHash || generateStudentHash())
-  const transcriptRows = ref<PasteTranscriptRow[]>(init.transcriptRows || [])
-  const manualOverrides = ref<Record<string, string>>(init.manualOverrides || {})
-  const creditSummary = ref<CreditAnalyzeResponse | null>(init.creditSummary || null)
+  const transcriptRows = ref<PasteTranscriptRow[]>([])
+  const manualOverrides = ref<Record<string, string>>({})
+  const creditSummary = ref<CreditAnalyzeResponse | null>(null)
 
-  const sessions = ref<LocalSessionItem[]>(init.sessions || [])
-  const activeSessionKey = ref<string | null>(init.activeSessionKey || null)
-  const attachCreditToChat = ref<boolean>(init.attachCreditToChat ?? true)
+  const sessions = ref<LocalSessionItem[]>([])
+  const activeSessionKey = ref<string | null>(null)
+  const attachCreditToChat = ref<boolean>(true)
   const versionMissingError = ref<string | null>(null)
 
   function persist() {
+    if (boundUserId.value === null) return
     const payload: PersistedStudentState = {
       major: major.value,
       enrollmentYm: enrollmentYm.value,
       resolvedGrade: resolvedGrade.value,
       availableGrades: availableGrades.value,
       versionRules: versionRules.value,
-      studentHash: studentHash.value,
       transcriptRows: transcriptRows.value,
       manualOverrides: manualOverrides.value,
       creditSummary: creditSummary.value,
@@ -88,7 +81,7 @@ export const useStudentStore = defineStore('student', () => {
       activeSessionKey: activeSessionKey.value,
       attachCreditToChat: attachCreditToChat.value,
     }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
+    localStorage.setItem(storageKey(boundUserId.value), JSON.stringify(payload))
   }
 
   watch(
@@ -98,7 +91,6 @@ export const useStudentStore = defineStore('student', () => {
       resolvedGrade,
       availableGrades,
       versionRules,
-      studentHash,
       transcriptRows,
       manualOverrides,
       creditSummary,
@@ -109,6 +101,23 @@ export const useStudentStore = defineStore('student', () => {
     persist,
     { deep: true },
   )
+
+  function resetInMemoryState() {
+    boundUserId.value = null
+    studentHash.value = ''
+    major.value = '软件工程'
+    enrollmentYm.value = '2024-09'
+    resolvedGrade.value = 2024
+    availableGrades.value = [2020, 2024]
+    versionRules.value = []
+    transcriptRows.value = []
+    manualOverrides.value = {}
+    creditSummary.value = null
+    sessions.value = []
+    activeSessionKey.value = null
+    attachCreditToChat.value = true
+    versionMissingError.value = null
+  }
 
   async function refreshAvailableMajors() {
     try {
@@ -123,6 +132,77 @@ export const useStudentStore = defineStore('student', () => {
     } catch {
       // keep fallback
     }
+  }
+
+  async function loadServerSessions() {
+    if (boundUserId.value === null) return
+    try {
+      const list = await apiFetch<SessionListItem[]>('/api/chat/sessions')
+      sessions.value = list.map((s) => ({
+        sessionKey: s.session_key,
+        major: s.major,
+        enrollmentYm: s.enrollment_ym,
+        grade: s.grade,
+        title: s.title,
+        createdAt: s.created_at,
+      }))
+      if (
+        activeSessionKey.value &&
+        !sessions.value.some((s) => s.sessionKey === activeSessionKey.value)
+      ) {
+        activeSessionKey.value = sessions.value[0]?.sessionKey || null
+      } else if (!activeSessionKey.value && sessions.value.length > 0) {
+        activeSessionKey.value = sessions.value[0].sessionKey
+      }
+    } catch {
+      // preserve current state on transient failure
+    }
+  }
+
+  async function loadServerCredit() {
+    if (boundUserId.value === null) return
+    try {
+      const res = await apiFetch<LatestCreditResponse>('/api/credit/latest')
+      if (res.has_data) {
+        transcriptRows.value = res.rows || []
+        creditSummary.value = res.summary || null
+      } else if (transcriptRows.value.length === 0) {
+        creditSummary.value = null
+      }
+    } catch {
+      // preserve current state on transient failure
+    }
+  }
+
+  async function bindToUser(user: UserProfile) {
+    if (boundUserId.value === user.id) {
+      return
+    }
+    resetInMemoryState()
+    const cached = loadUserCache(user.id)
+    const hasCache = Object.keys(cached).length > 0
+
+    boundUserId.value = user.id
+    studentHash.value = `uid_${user.id}`
+
+    major.value = cached.major || user.default_major || '软件工程'
+    enrollmentYm.value = cached.enrollmentYm || user.default_enrollment_ym || '2024-09'
+    resolvedGrade.value = cached.resolvedGrade ?? 2024
+    availableGrades.value = cached.availableGrades || [2020, 2024]
+    versionRules.value = cached.versionRules || []
+    transcriptRows.value = cached.transcriptRows || []
+    manualOverrides.value = cached.manualOverrides || {}
+    creditSummary.value = cached.creditSummary || null
+    sessions.value = cached.sessions || []
+    activeSessionKey.value = cached.activeSessionKey || null
+    attachCreditToChat.value = cached.attachCreditToChat ?? true
+
+    if (!hasCache) {
+      if (user.default_major) major.value = user.default_major
+      if (user.default_enrollment_ym) enrollmentYm.value = user.default_enrollment_ym
+    }
+
+    await Promise.all([refreshAvailableMajors(), loadServerSessions(), loadServerCredit()])
   }
 
   async function createSessionForProfile(
@@ -164,7 +244,6 @@ export const useStudentStore = defineStore('student', () => {
       const msg = err instanceof Error ? err.message : '当前入学年月暂无可用培养方案'
       resolvedGrade.value = null
       versionMissingError.value = msg
-      // Create an unmapped placeholder session key cleared so user knows version is invalid
       activeSessionKey.value = null
       return null
     }
@@ -190,32 +269,53 @@ export const useStudentStore = defineStore('student', () => {
     }
   }
 
-  function removeSession(sessionKey: string) {
+  async function removeSession(sessionKey: string) {
+    try {
+      await apiFetch(`/api/chat/sessions/${encodeURIComponent(sessionKey)}`, {
+        method: 'DELETE',
+      })
+    } catch {
+      // proceed removing local reference if already gone
+    }
     sessions.value = sessions.value.filter((s) => s.sessionKey !== sessionKey)
     if (activeSessionKey.value === sessionKey) {
       activeSessionKey.value = sessions.value[0]?.sessionKey || null
     }
   }
 
-  function clearCreditOnly() {
+  async function clearCreditOnly() {
+    try {
+      await apiFetch('/api/credit/transcript', { method: 'DELETE' })
+    } catch {
+      // ignore transient error
+    }
     transcriptRows.value = []
     manualOverrides.value = {}
     creditSummary.value = null
-    studentHash.value = generateStudentHash()
   }
 
   async function wipeLocalPrivacyData() {
+    const keysToDelete = sessions.value.map((s) => s.sessionKey)
+    await Promise.allSettled([
+      apiFetch('/api/credit/transcript', { method: 'DELETE' }),
+      ...keysToDelete.map((key) =>
+        apiFetch(`/api/chat/sessions/${encodeURIComponent(key)}`, { method: 'DELETE' }),
+      ),
+    ])
+
     transcriptRows.value = []
     manualOverrides.value = {}
     creditSummary.value = null
     sessions.value = []
     activeSessionKey.value = null
-    studentHash.value = generateStudentHash()
-    localStorage.removeItem(STORAGE_KEY)
+    if (boundUserId.value !== null) {
+      localStorage.removeItem(storageKey(boundUserId.value))
+    }
     await createSessionForProfile(major.value, enrollmentYm.value)
   }
 
   return {
+    boundUserId,
     major,
     enrollmentYm,
     resolvedGrade,
@@ -230,7 +330,11 @@ export const useStudentStore = defineStore('student', () => {
     activeSessionKey,
     attachCreditToChat,
     versionMissingError,
+    resetInMemoryState,
+    bindToUser,
     refreshAvailableMajors,
+    loadServerSessions,
+    loadServerCredit,
     createSessionForProfile,
     ensureActiveSession,
     updateSessionTitle,

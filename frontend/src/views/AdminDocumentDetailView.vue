@@ -251,6 +251,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { apiFetch } from '@/api/http'
 import { useAdminStore } from '@/stores/admin'
+import { useAuthStore } from '@/stores/auth'
 import type {
   AdminDocumentDetailResponse,
   DocumentBlockItem,
@@ -262,6 +263,7 @@ import type {
 const route = useRoute()
 const router = useRouter()
 const adminStore = useAdminStore()
+const authStore = useAuthStore()
 
 const docId = computed(() => Number(route.params.id))
 const loading = ref(false)
@@ -294,7 +296,9 @@ const activeBlock = computed<DocumentBlockItem | null>(
 
 const pdfUrl = computed(() => {
   if (!docDetail.value) return ''
-  return `/api/documents/${encodeURIComponent(docDetail.value.doc_code)}/file#page=${activePdfPage.value}`
+  const code = encodeURIComponent(docDetail.value.doc_code)
+  const tok = encodeURIComponent(authStore.accessToken)
+  return `/api/documents/${code}/file?token=${tok}#page=${activePdfPage.value}`
 })
 
 function loadEditableFromBlock(blk: DocumentBlockItem | null) {

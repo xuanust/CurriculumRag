@@ -110,7 +110,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { apiFetch } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import type { ChunkContextResponse } from '@/types/api'
+
+const authStore = useAuthStore()
 
 const props = defineProps<{
   visible: boolean
@@ -148,7 +151,8 @@ watch(
 const pdfUrl = computed(() => {
   if (!ctx.value) return ''
   const code = encodeURIComponent(ctx.value.chunk.doc_code)
-  return `/api/documents/${code}/file#page=${ctx.value.chunk.page_no || 1}`
+  const tok = encodeURIComponent(authStore.accessToken)
+  return `/api/documents/${code}/file?token=${tok}#page=${ctx.value.chunk.page_no || 1}`
 })
 
 function escapeHtml(raw: string): string {

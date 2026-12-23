@@ -42,8 +42,8 @@
             {{ studentStore.versionMissingError || '当前年月暂无方案' }}
           </el-tag>
 
-          <span class="hash-pill" title="本地匿名学生标识">
-            匿名 ID: <code>{{ studentStore.studentHash }}</code>
+          <span class="hash-pill" title="当前登录账号，成绩记录按账号严格隔离">
+            当前账号: <code>{{ authStore.user?.display_name || authStore.user?.username || '-' }}</code>
           </span>
         </div>
 
@@ -52,7 +52,7 @@
             载入示例成绩单（含重修/挂科/歧义）
           </el-button>
           <el-button size="small" type="danger" plain @click="clearTranscript">
-            清空本地成绩
+            清空成绩记录
           </el-button>
         </div>
       </div>
@@ -63,7 +63,7 @@
       <template #header>
         <div class="card-header-flex">
           <span>第一步：导入教务成绩单（支持分页复制粘贴去重累加 / Excel / CSV）</span>
-          <span class="sub-tip">不支持 PDF 或 Word 成绩单，解析后仅按本地匿名 ID 暂存计算</span>
+          <span class="sub-tip">不支持 PDF 或 Word 成绩单，解析后按当前登录账号隔离保存计算</span>
         </div>
       </template>
 
@@ -413,12 +413,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import type { UploadFile } from 'element-plus'
 import { apiFetch } from '@/api/http'
+import { useAuthStore } from '@/stores/auth'
 import { useStudentStore } from '@/stores/student'
 import type {
   CreditAnalyzeResponse,
@@ -429,7 +430,12 @@ import type {
 } from '@/types/api'
 
 const router = useRouter()
+const authStore = useAuthStore()
 const studentStore = useStudentStore()
+
+onMounted(async () => {
+  await studentStore.loadServerCredit()
+})
 
 const inputTab = ref<'paste' | 'file'>('paste')
 const pasteText = ref('')
@@ -733,12 +739,12 @@ async function loadDemoTranscript() {
   await analyzeCurrentRows()
 }
 
-function clearTranscript() {
-  studentStore.clearCreditOnly()
+async function clearTranscript() {
+  await studentStore.clearCreditOnly()
   pasteText.value = ''
   lastPasteInfo.value = null
   incompleteWarnings.value = []
-  ElMessage.info('已清空本地成绩记录')
+  ElMessage.info('已清空当前账号的成绩记录')
 }
 
 async function openGapModal(moduleCode: string) {

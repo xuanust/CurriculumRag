@@ -104,7 +104,7 @@ flowchart LR
 
 > [!WARNING]
 > **安全红线**：`.env` 已被 `.gitignore` 忽略，仅供本机或服务器保存密钥。
-> - **严禁**把真实 API Key 或生产 `ADMIN_TOKEN` 写进 `.env.example`、源代码或提交到 GitHub！
+> - **严禁**把真实 API Key、生产 `JWT_SECRET_KEY`、`SUPER_ADMIN_PASSWORD` 或 `MASTER_ADMIN_REGISTER_KEY` 写进 `.env.example`、源代码或提交到 GitHub！
 > - **修改 `.env` 后必须重启后端进程**才会生效。
 > - `backend/app/core/config.py` **不会**读取 `.env.example`，请务必复制为 `.env` 再填写。
 
@@ -127,7 +127,14 @@ flowchart LR
 | `RERANK_API_KEY` | 可选 | 留空 | 重排接口独立密钥；留空时自动复用 `DASHSCOPE_API_KEY` |
 | `RERANK_BASE_URL` | 可选 | `https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank` | 重排服务请求地址 |
 | `RERANK_MODEL` | 可选 | `gte-rerank-v2` | 重排模型名 |
-| `ADMIN_TOKEN` | 管理端必填 | `change-me-to-long-random-hex` | `/api/admin/*` 与 `/api/eval/*` 的 Bearer 鉴权令牌；协作与部署前请改为强随机串。**若留空，管理端接口将返回 `401 ADMIN_TOKEN_UNSET`** |
+| `JWT_SECRET_KEY` | 生产必填 | 留空自动生成并存 `data/.jwt_secret` | `HS256` JWT 签名与 `AES-256-GCM` 静态密钥加密根密钥；生产环境请设置为不少于 32 字节的强随机串 |
+| `JWT_EXPIRE_HOURS` | 可选 | `24` | 默认登录态 JWT 有效期（小时） |
+| `JWT_REMEMBER_DAYS` | 可选 | `7` | 勾选「7 天内记住登录」时的 JWT 有效期（天） |
+| `SUPER_ADMIN_USERNAME` | 可选 | `superadmin` | 首次启动自动引导的主管理员用户名（若库中尚无 `super_admin`） |
+| `SUPER_ADMIN_PASSWORD` | 可选 | `Admin@2024` | 首次启动主管理员初始密码（入库后经 `scrypt` 加盐慢哈希存储；登录后建议修改） |
+| `MASTER_ADMIN_REGISTER_KEY` | 可选 | `CRAG-MASTER-2024` | 首次启动初始管理员注册密钥（入库后经 `AES-256-GCM` 加密存储，主管理员可在 `/admin/users` 轮换） |
+| `LOGIN_MAX_ATTEMPTS` | 可选 | `5` | 连续登录失败触发锁定的最大次数 |
+| `LOGIN_LOCK_MINUTES` | 可选 | `15` | 账号防爆破锁定时长（分钟） |
 | `ENABLE_ADMIN_WRITE` | 可选 | `true` | 是否允许管理端写操作（上传、编辑表格、重建索引、改基线、发起评测）；设为 `false` 可全局切为只读 |
 | `DB_PATH` | 可选 | `data/curriculum.db` | SQLite 文件路径；相对路径**相对于 `backend/` 解析**（默认落在 `backend/data/curriculum.db`） |
 | `DATA_DIR` | 可选 | `data` | 缓存与运行数据目录（BM25 `.pkl` 等）；相对 `backend/` 解析 |
@@ -248,15 +255,18 @@ npm install
 
 | 路由 | 页面名称 | 鉴权要求 | 功能说明 |
 |---|---|---|---|
-| `/` | 智能问答 | 无 | 选择专业与入学年月、多轮 SSE 流式问答、`refuse` 整条替换、`[n]` 引用联动原文/PDF 定位抽屉、2020/2024 并列对比与 Debug 校验视图 |
-| `/credit` | 学分归集分析 | 无 | 粘贴教务成绩单网页内容（可参考 [`docs/测试成绩单.txt`](docs/测试成绩单.txt)）或上传 `.xlsx`/`.csv`，支持一键示例、人工修正歧义/未匹配课程、模块差值与缺口查看、分项守恒对账与免责声明 |
-| `/admin/documents` | 文档管理 | `ADMIN_TOKEN` | 文档列表、上传新方案 PDF/DOCX、触发异步解析并轮询进度、未解决解析异常汇总 |
-| `/admin/documents/:id` | 解析预览与表格编辑 | `ADMIN_TOKEN` | 原 PDF 页与纯文本双栏对照、问题行高亮、在线编辑课程表格（含 `is_subtotal` 开关）、保存后展示增量重切/重嵌入统计 |
-| `/admin/baselines` | 要求学分基线管理 | `ADMIN_TOKEN` | 按专业/年级维护模块要求学分、`draft/confirmed` 状态切换、`evidence_text` 溯源与 YAML/JSON 批量导入 |
-| `/admin/index` | 索引状态与重建 | `ADMIN_TOKEN` | 查看各分区向量/BM25/模型状态，手动触发全量或分区重建 |
-| `/admin/eval` | 评测发起与报告 | `ADMIN_TOKEN` | 发起评测任务并查看历史运行与指标报告 |
+| `/login` | 登录页 | 公开 | 普通用户 / 管理员登录入口、RSA-OAEP-SHA256 传输加密、7 天内记住登录 |
+| `/register` | 注册页 | 公开 | 支持普通用户（可选填默认专业/入学年月）与管理员（必填主管理员密钥，RSA 加密提交）注册 |
+| `/` | 智能问答 | 已登录 | 选择专业与入学年月、多轮 SSE 流式问答、个人会话历史同步与删除、`refuse` 整条替换、`[n]` 引用联动原文/PDF 定位抽屉、2020/2024 并列对比（Debug 视图仅管理员可见） |
+| `/credit` | 学分归集分析 | 已登录 | 粘贴教务成绩单网页内容（可参考 [`docs/测试成绩单.txt`](docs/测试成绩单.txt)）或上传 `.xlsx`/`.csv`，按当前登录账号严格隔离并跨刷新恢复，支持人工修正歧义/未匹配课程、缺口查询、分项守恒对账与免责声明 |
+| `/admin/documents` | 文档管理 | 管理员 JWT | 文档列表、上传新方案 PDF/DOCX、触发异步解析并轮询进度、未解决解析异常汇总 |
+| `/admin/documents/:id` | 解析预览与表格编辑 | 管理员 JWT | 原 PDF 页与纯文本双栏对照、问题行高亮、在线编辑课程表格（含 `is_subtotal` 开关）、保存后展示增量重切/重嵌入统计 |
+| `/admin/baselines` | 要求学分基线管理 | 管理员 JWT | 按专业/年级维护模块要求学分、`draft/confirmed` 状态切换、`evidence_text` 溯源与 YAML/JSON 批量导入 |
+| `/admin/index` | 索引状态与重建 | 管理员 JWT | 查看各分区向量/BM25/模型状态，手动触发全量或分区重建 |
+| `/admin/eval` | 评测发起与报告 | 管理员 JWT | 发起评测任务并查看历史运行与指标报告 |
+| `/admin/users` | 用户与密钥管理 | **主管理员 JWT** | 查看/复制/一键随机重置/自定义管理员注册密钥，筛选全量账号并执行启用/禁用（即时踢下线）与删除操作 |
 
-> 首次进入任意 `/admin/*` 页面时，前端会弹出鉴权框，输入 `.env` 中配置的 `ADMIN_TOKEN` 即可（仅保存在当前标签页的 `sessionStorage`）。
+> 全站已切换为强制登录与 `HS256` JWT 角色鉴权（已移除旧 `ADMIN_TOKEN` 弹窗）。普通用户仅可见纯净学生端界面；管理员与主管理员登录后默认进入 `/admin/documents`，可在顶栏切换回前台体验学生端。所有密码与注册密钥提交前均通过浏览器 Web Crypto `RSA-OAEP-SHA256` 加密传输。
 
 ---
 
@@ -291,37 +301,53 @@ python -m app.cli ask "软件工程2024级毕业设计多少学分？" --major �
 
 ## 九、核心 API 接口速览
 
-管理端与评测端接口需在请求头携带 `Authorization: Bearer <ADMIN_TOKEN>`；写操作还受 `ENABLE_ADMIN_WRITE=true` 控制。
+除公开健康探针与登录/注册接口外，其余业务接口均需携带 `Authorization: Bearer <JWT>`；管理端与评测端接口要求 `admin` 或 `super_admin` 角色（写操作还受 `ENABLE_ADMIN_WRITE=true` 控制）；用户与密钥管理接口仅允许 `super_admin`。
 
 | 分组 | 方法与路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| 健康检查 | `GET /api/health` | 无 | 本地服务与数据库状态 |
-| 健康检查 | `GET /api/health/deps` | 无 | 外部 LLM / Embedding / Rerank 连通性探针 |
-| 对话问答 | `POST /api/chat/sessions` | 无 | 创建会话（返回可用专业与版本映射规则） |
-| 对话问答 | `GET /api/chat/sessions/{key}` | 无 | 读取会话历史与消息记录 |
-| 对话问答 | `POST /api/chat/query` | 无 | SSE 两段式流式问答（`meta/delta/verify/citations/refusal/done`） |
-| 公开文档 | `GET /api/documents` | 无 | 已入库培养方案列表 |
-| 公开文档 | `GET /api/documents/{doc_code}/file` | 无 | 原始 PDF 内联预览（支持 `#page=N`） |
-| 公开文档 | `GET /api/chunks/{chunk_id}/context` | 无 | 切片上下文与父表邻近行/高亮位置 |
-| 学分归集 | `POST /api/credit/parse-paste` | 无 | 解析网页粘贴的 HTML 表格或纯文本成绩单 |
-| 学分归集 | `POST /api/credit/analyze` | 无 | 成绩归集计算（JSON 或 `.xlsx`/`.csv` 上传）与守恒对账 |
-| 学分归集 | `GET /api/credit/gap` | 无 | 查询指定模块尚未修读的候选缺口课程 |
-| 管理后台 | `GET /api/admin/documents` | Bearer | 管理端文档列表 |
-| 管理后台 | `POST /api/admin/documents` | Bearer + 写 | 上传新培养方案 |
-| 管理后台 | `POST /api/admin/documents/{doc_id}/parse` | Bearer + 写 | 触发异步解析任务 |
-| 管理后台 | `GET /api/admin/tasks/{task_id}` | Bearer | 查询异步任务进度 |
-| 管理后台 | `GET /api/admin/documents/{doc_id}` | Bearer | 文档详情与解析块/异常列表 |
-| 管理后台 | `PUT /api/admin/blocks/{block_id}/table` | Bearer + 写 | 在线编辑表格块并增量重切/重嵌入 |
-| 管理后台 | `GET /api/admin/parse-failures` | Bearer | 未解决解析异常列表 |
-| 管理后台 | `GET /api/admin/index/status` | Bearer | 分区向量与 BM25 索引状态 |
-| 管理后台 | `POST /api/admin/index/rebuild` | Bearer + 写 | 重建检索索引 |
-| 管理后台 | `GET /api/admin/baselines` | Bearer | 基线列表 |
-| 管理后台 | `PUT /api/admin/baselines` | Bearer + 写 | 新增或更新单条基线 |
-| 管理后台 | `DELETE /api/admin/baselines/{baseline_id}` | Bearer + 写 | 删除基线 |
-| 管理后台 | `POST /api/admin/baselines/import` | Bearer + 写 | 批量导入基线（YAML/JSON） |
-| 评测接口 | `GET /api/eval/runs` | Bearer | 获取评测运行列表 |
-| 评测接口 | `POST /api/eval/run` | Bearer + 写 | 发起评测任务 |
-| 评测接口 | `GET /api/eval/report/{run_id}` | Bearer | 获取评测报告详情 |
+| 健康检查 | `GET /api/health` | 无 | 本地服务与数据库状态（供探活） |
+| 健康检查 | `GET /api/health/deps` | 管理员 JWT | 外部 LLM / Embedding / Rerank 连通性探针 |
+| 认证与资料 | `GET /api/auth/public-key` | 无 | 获取 RSA-2048 传输加密公钥与 `key_id` |
+| 认证与资料 | `POST /api/auth/register` | 无 | 注册 `user` / `admin`（密码与管理员密钥均为 RSA 密文） |
+| 认证与资料 | `POST /api/auth/login` | 无 | 统一登录（支持 7 天记住登录与防爆破锁定） |
+| 认证与资料 | `GET /api/auth/me` | 登录 JWT | 获取当前用户信息与可用专业列表 |
+| 认证与资料 | `PUT /api/auth/profile` | 登录 JWT | 修改昵称、默认专业、默认入学年月 |
+| 认证与资料 | `POST /api/auth/change-password` | 登录 JWT | 加密修改密码并吊销旧 JWT |
+| 认证与资料 | `POST /api/auth/logout` | 登录 JWT | 主动登出并使当前 JWT 即时失效 |
+| 主管理员 | `GET /api/admin/auth/register-key` | 主管理员 JWT | 解密查看当前管理员注册密钥 |
+| 主管理员 | `PUT /api/admin/auth/register-key` | 主管理员 JWT | 一键随机轮换或自定义新管理员注册密钥 |
+| 主管理员 | `GET /api/admin/auth/users` | 主管理员 JWT | 按角色/关键词查询全量账号 |
+| 主管理员 | `PATCH /api/admin/auth/users/{user_id}/status` | 主管理员 JWT | 启用/禁用账号（禁用即刻吊销 JWT） |
+| 主管理员 | `DELETE /api/admin/auth/users/{user_id}` | 主管理员 JWT | 删除普通用户或普通管理员 |
+| 对话问答 | `GET /api/chat/sessions` | 登录 JWT | 当前用户的历史会话列表 |
+| 对话问答 | `POST /api/chat/sessions` | 登录 JWT | 创建会话（绑定 `user_id` 并返回版本映射规则） |
+| 对话问答 | `GET /api/chat/sessions/{key}` | 登录 JWT | 读取本人会话历史与消息记录 |
+| 对话问答 | `DELETE /api/chat/sessions/{key}` | 登录 JWT | 删除本人会话 |
+| 对话问答 | `POST /api/chat/query` | 登录 JWT | SSE 两段式流式问答（`meta/delta/verify/citations/refusal/done`） |
+| 公开文档 | `GET /api/documents` | 登录 JWT | 已入库培养方案列表 |
+| 公开文档 | `GET /api/documents/{doc_code}/file` | JWT / `?token=` | 原始 PDF 内联预览（支持 `#page=N`） |
+| 公开文档 | `GET /api/chunks/{chunk_id}/context` | 登录 JWT | 切片上下文与父表邻近行/高亮位置 |
+| 学分归集 | `POST /api/credit/parse-paste` | 登录 JWT | 解析网页粘贴的 HTML 表格或纯文本成绩单 |
+| 学分归集 | `POST /api/credit/analyze` | 登录 JWT | 成绩归集计算（按 `user_id` 隔离，JSON 或 `.xlsx`/`.csv`） |
+| 学分归集 | `GET /api/credit/gap` | 登录 JWT | 查询本人指定模块候选缺口课程 |
+| 学分归集 | `GET /api/credit/latest` | 登录 JWT | 读取本人最新已落库成绩单与汇总 |
+| 学分归集 | `DELETE /api/credit/transcript` | 登录 JWT | 清空本人服务端成绩单记录 |
+| 管理后台 | `GET /api/admin/documents` | 管理员 JWT | 管理端文档列表 |
+| 管理后台 | `POST /api/admin/documents` | 管理员 JWT + 写 | 上传新培养方案 |
+| 管理后台 | `POST /api/admin/documents/{doc_id}/parse` | 管理员 JWT + 写 | 触发异步解析任务 |
+| 管理后台 | `GET /api/admin/tasks/{task_id}` | 管理员 JWT | 查询异步任务进度 |
+| 管理后台 | `GET /api/admin/documents/{doc_id}` | 管理员 JWT | 文档详情与解析块/异常列表 |
+| 管理后台 | `PUT /api/admin/blocks/{block_id}/table` | 管理员 JWT + 写 | 在线编辑表格块并增量重切/重嵌入 |
+| 管理后台 | `GET /api/admin/parse-failures` | 管理员 JWT | 未解决解析异常列表 |
+| 管理后台 | `GET /api/admin/index/status` | 管理员 JWT | 分区向量与 BM25 索引状态 |
+| 管理后台 | `POST /api/admin/index/rebuild` | 管理员 JWT + 写 | 重建检索索引 |
+| 管理后台 | `GET /api/admin/baselines` | 管理员 JWT | 基线列表 |
+| 管理后台 | `PUT /api/admin/baselines` | 管理员 JWT + 写 | 新增或更新单条基线 |
+| 管理后台 | `DELETE /api/admin/baselines/{baseline_id}` | 管理员 JWT + 写 | 删除基线 |
+| 管理后台 | `POST /api/admin/baselines/import` | 管理员 JWT + 写 | 批量导入基线（YAML/JSON） |
+| 评测接口 | `GET /api/eval/runs` | 管理员 JWT | 获取评测运行列表 |
+| 评测接口 | `POST /api/eval/run` | 管理员 JWT + 写 | 发起评测任务 |
+| 评测接口 | `GET /api/eval/report/{run_id}` | 管理员 JWT | 获取评测报告详情 |
 
 ---
 
@@ -350,19 +376,20 @@ CurriculumRag/
 │   ├── app/
 │   │   ├── main.py                 # FastAPI 应用装配与 frontend/dist 托管
 │   │   ├── cli.py                  # ingest-plans / ingest / embed / stats / ask 等命令行工具
-│   │   ├── api/                    # deps / routes_health / routes_chat / routes_credit / routes_admin / routes_eval
-│   │   ├── core/                   # config / auth / errors / logging / prompts / pipeline
-│   │   ├── db/                     # models.py（14 表）与 session.py（SQLite WAL）
-│   │   ├── modules/                # parser / chunker / normalizer / version / retriever / reranker /
+│   │   ├── api/                    # deps / routes_health / routes_auth / routes_chat / routes_credit / routes_admin / routes_eval
+│   │   ├── core/                   # config / auth / crypto / errors / logging / prompts / pipeline
+│   │   ├── db/                     # models.py（16 表）与 session.py（SQLite WAL + 无损原地迁移）
+│   │   ├── modules/                # auth / parser / chunker / normalizer / version / retriever / reranker /
 │   │   │                           # query / session / generator / verifier / gatekeeper / credit / admin / eval
 │   │   ├── providers/              # base / llm / embed / rerank / health
-│   │   └── schemas/                # chat / credit / admin / eval / common
-│   └── tests/                      # 6 个测试文件（21 个离线用例）
+│   │   └── schemas/                # auth / chat / credit / admin / eval / common
+│   └── tests/                      # 7 个测试文件（32 个离线用例）
 └── frontend/
     ├── package.json / vite.config.ts / tsconfig.json
     └── src/
-        ├── api/                    # http.ts（Bearer + 401 弹窗）/ sse.ts（fetch 流式解析）
-        ├── components/             # AppHeader / AdminAuthDialog / EvidenceDrawer
+        ├── api/                    # http.ts（JWT + 401/403 处理）/ sse.ts（fetch 流式解析）
+        ├── components/             # AppHeader / UserProfileDialog / EvidenceDrawer
+        ├── utils/                  # crypto.ts（Web Crypto RSA-OAEP-SHA256）
         ├── router/                 # 7 个路由配置
         ├── stores/                 # student.ts / admin.ts
         ├── styles/                 # main.css
@@ -377,7 +404,7 @@ CurriculumRag/
 提交 PR 前请确认后端单测与前端构建均通过：
 
 ```bash
-# 后端离线单元测试（不调用外部付费 API，共 21 条用例）
+# 后端离线单元测试（不调用外部付费 API，共 32 条用例）
 cd backend
 python -m pytest -v
 
@@ -411,7 +438,7 @@ npm run build
 |---|---|---|
 | 打开 `http://127.0.0.1:8000` 显示 404 或无页面 | 未构建 `frontend/dist/` | 在 `frontend/` 下运行 `npm run build`（开发态建议直接访问 `http://127.0.0.1:5173`） |
 | 问答返回无可用方案或检索结果为空 | 新克隆环境未初始化 SQLite 与向量库 | 按[第五章](#五首次拉取后的初始化流程必做)执行 `ingest-plans`、`import-baselines`、`stats` |
-| `/admin/*` 接口报 `401 ADMIN_TOKEN_UNSET` | `.env` 未设置 `ADMIN_TOKEN` 或前端输入不匹配 | 在根目录 `.env` 配置非空 `ADMIN_TOKEN`，重启后端并在管理页重新输入 |
+| `/admin/*` 接口报 `401` 或 `403 FORBIDDEN` | 未登录、JWT 过期/已吊销，或使用普通用户账号访问管理接口 | 重新访问 `/login` 登录 `admin` / `super_admin` 账号；如需注册新管理员，使用主管理员密钥或由主管理员在 `/admin/users` 查看/重置密钥 |
 | Windows PowerShell 执行 `npm` 报错（禁止运行脚本） | ExecutionPolicy 限制 `npm.ps1` | 改用 `npm.cmd install` / `npm.cmd run dev` / `npm.cmd run build` |
 | DeepSeek 调用报模型不存在、401 或超时 | `GEN_MODEL` 与账号权限不匹配或 Key 无效 | 检查 `.env` 中 `DEEPSEEK_API_KEY` 与 `GEN_MODEL`（可先试 `deepseek-chat`），并访问 `/api/health/deps` 验证 |
 | 向量化 `embed` 中断或部分失败 | 网络波动或百炼 Key 配额不足 | 检查 `DASHSCOPE_API_KEY` 后重新执行 `python -m app.cli embed` 断点续跑 |
@@ -425,6 +452,7 @@ npm run build
 | **M1** | 后端全量重构、PDF 解析修复、向量/BM25 混合检索与实网联调 | 已完成 |
 | **M1.5** | 6 专业 × 2 版本共 12 份培养方案入库、78 条官方基线、真实成绩单回归 | 已完成 |
 | **M2** | Vue 3 前端 7 个页面开发与 FastAPI 单服务静态托管联调 | 已完成 |
+| **M2.5** | 登录注册、双重加密（RSA-OAEP + scrypt + AES-GCM）与三层角色权限隔离 | 已完成 |
 | **M3** | 120 题测试集构建、评测脚本与对照/消融实验（§8） | 待开发 |
 | **M4** | Docker 多阶段打包与 2C2G 云端部署、备份与回滚演练 | 待部署 |
 | **M5** | 文档收口、`reproduce.md`、`openapi.json`、论文定稿与答辩演示 | 待完成 |

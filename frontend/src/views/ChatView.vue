@@ -69,7 +69,7 @@
       </div>
 
       <div class="sessions-header">
-        <span>本地会话历史</span>
+        <span>我的会话历史</span>
         <el-button size="small" type="primary" plain @click="startNewSession">
           <el-icon style="margin-right: 2px"><Plus /></el-icon>
           新对话
@@ -95,7 +95,7 @@
           </el-button>
         </div>
         <div v-if="studentStore.sessions.length === 0" class="empty-sessions">
-          暂无本地历史会话
+          暂无历史会话
         </div>
       </div>
 
@@ -108,7 +108,7 @@
           @click="handleWipePrivacy"
         >
           <el-icon style="margin-right: 4px"><Delete /></el-icon>
-          一键清除本地成绩与会话
+          一键清除我的成绩与会话
         </el-button>
       </div>
     </aside>
@@ -492,6 +492,7 @@ async function loadSessionMessages(sessionKey: string) {
 }
 
 onMounted(async () => {
+  await studentStore.loadServerSessions()
   await studentStore.ensureActiveSession()
   if (studentStore.activeSessionKey) {
     await loadSessionMessages(studentStore.activeSessionKey)
@@ -523,12 +524,12 @@ async function selectSession(item: LocalSessionItem) {
   await loadSessionMessages(item.sessionKey)
 }
 
-function removeSessionItem(sessionKey: string) {
+async function removeSessionItem(sessionKey: string) {
   const wasActive = studentStore.activeSessionKey === sessionKey
-  studentStore.removeSession(sessionKey)
+  await studentStore.removeSession(sessionKey)
   if (wasActive) {
     if (studentStore.activeSessionKey) {
-      loadSessionMessages(studentStore.activeSessionKey)
+      await loadSessionMessages(studentStore.activeSessionKey)
     } else {
       messages.value = []
     }
@@ -538,13 +539,13 @@ function removeSessionItem(sessionKey: string) {
 async function handleWipePrivacy() {
   try {
     await ElMessageBox.confirm(
-      '将清除本地保存的全部对话会话、已粘贴/上传成绩单以及手动归集覆盖记录，是否确认？',
-      '清除本地隐私数据',
+      '将清除当前账号在服务端与本地保存的全部对话会话、成绩单记录及手动归集覆盖，是否确认？',
+      '清除个人隐私数据',
       { type: 'warning', confirmButtonText: '确认清除', cancelButtonText: '取消' },
     )
     messages.value = []
     await studentStore.wipeLocalPrivacyData()
-    ElMessage.success('已清除本地成绩与会话历史')
+    ElMessage.success('已清除当前账号的成绩与会话历史')
   } catch {
     // cancelled
   }

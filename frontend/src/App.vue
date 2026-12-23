@@ -43,15 +43,17 @@ registerForbiddenHandler((message) => {
 })
 
 watch(
-  [() => authStore.isLoggedIn, () => authStore.isAdmin],
-  ([loggedIn, isAdmin]) => {
-    if (loggedIn) {
+  [() => authStore.user?.id, () => authStore.isAdmin],
+  ([uid, isAdmin]) => {
+    if (uid && authStore.user) {
       if (isAdmin) {
         adminStore.fetchHealth()
       } else {
         adminStore.setDebugMode(false)
       }
-      studentStore.refreshAvailableMajors()
+      studentStore.bindToUser(authStore.user)
+    } else {
+      studentStore.resetInMemoryState()
     }
   },
   { immediate: true },
