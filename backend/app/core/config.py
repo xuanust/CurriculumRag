@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -10,9 +11,12 @@ from typing import Literal
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.logging import get_logger
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
 TZ_SHANGHAI = timezone(timedelta(hours=8))
+_logger = get_logger(__name__)
 
 
 def now_iso() -> str:
@@ -70,8 +74,15 @@ class Settings(BaseSettings):
     default_major: str = "软件工程"
     transcript_salt: str = "crag-v2-salt"
 
-    # Security / Admin
-    admin_token: str = ""
+    # Security / Auth
+    jwt_secret_key: str = ""
+    jwt_expire_hours: int = 24
+    jwt_remember_days: int = 7
+    super_admin_username: str = "superadmin"
+    super_admin_password: str = "Admin@2024"
+    master_admin_register_key: str = "CRAG-MASTER-2024"
+    login_max_attempts: int = 5
+    login_lock_minutes: int = 15
     enable_admin_write: bool = True
     max_file_mb: int = 80
 
@@ -145,12 +156,36 @@ class Settings(BaseSettings):
         "dashscope_api_key",
         "embed_api_key",
         "rerank_api_key",
-        "admin_token",
+        "jwt_secret_key",
+        "super_admin_password",
+        "master_admin_register_key",
         mode="before",
     )
     @classmethod
     def _strip_secrets(cls, v: str | None) -> str:
         return clean_secret(v)
+
+    @property
+    def effective_jwt_secret(self) -> str:
+        if self.jwt_secret_key:
+            return self.jwt_secret_key
+        secret_file = self.data_path / ".jwt_secret"
+        if secret_file.is_file():
+            existing = secret_file.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        generated = secrets.token_hex(32)
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        secret_file.write_text(generated, encoding="utf-8")
+        _logger.warning(
+            "JWT_SECRET_KEY 未在 .env 中配置，已自动生成并持久化至 %s（建议在生产 .env 中显式配置）",
+            secret_file,
+        )
+        return generated
+
+    @property
+    def rsa_key_file(self) -> Path:
+        return self.data_path / ".auth_rsa_private.pem"
 
     @property
     def effective_embed_api_key(self) -> str:

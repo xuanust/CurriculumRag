@@ -289,6 +289,46 @@ class CourseAlias(Base):
     course: Mapped["Course"] = relationship(back_populates="aliases")
 
 
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('user','admin','super_admin')",
+            name="ck_users_role",
+        ),
+        CheckConstraint("is_active IN (0,1)", name="ck_users_is_active"),
+        Index("idx_users_role", "role"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    display_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(Text, nullable=False, default="user")
+    default_major: Mapped[str | None] = mapped_column(Text, nullable=True)
+    default_enrollment_ym: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_login_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class SystemSecret(Base):
+    __tablename__ = "system_secrets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    secret_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    encrypted_value: Mapped[str] = mapped_column(Text, nullable=False)
+    value_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class StudentTranscript(Base):
     __tablename__ = "student_transcript"
     __table_args__ = (
@@ -297,9 +337,13 @@ class StudentTranscript(Base):
             name="ck_transcript_match_status",
         ),
         Index("idx_transcript_student", "student_hash", "major", "grade"),
+        Index("idx_transcript_user", "user_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     student_hash: Mapped[str] = mapped_column(Text, nullable=False)
     major: Mapped[str] = mapped_column(Text, nullable=False, default="软件工程")
     grade: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -332,9 +376,13 @@ class StudentTranscript(Base):
 
 class Session(Base):
     __tablename__ = "sessions"
+    __table_args__ = (Index("idx_sessions_user", "user_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     session_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     major: Mapped[str] = mapped_column(Text, nullable=False, default="软件工程")
     enrollment_ym: Mapped[str | None] = mapped_column(Text, nullable=True)
     grade: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -431,7 +479,9 @@ class AuditLog(Base):
     __table_args__ = (
         CheckConstraint(
             "event_type IN ('refusal','citation','assertion_check','gate1_block',"
-            "'parse_fail','api_error','degrade','manual_fix')",
+            "'parse_fail','api_error','degrade','manual_fix',"
+            "'auth_register','auth_login_success','auth_login_fail',"
+            "'auth_password_change','auth_key_rotate','auth_user_manage')",
             name="ck_audit_event_type",
         ),
         Index("idx_audit_ts", "ts", "event_type"),

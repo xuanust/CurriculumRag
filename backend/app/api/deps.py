@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from app.core.config import get_settings
+from app.core.crypto import RSATransportCipher
 from app.core.pipeline import ChatPipeline
 from app.modules.admin.service import DocumentAdminService
+from app.modules.auth.service import AuthService
 from app.modules.credit.aggregator import CreditAggregator
 from app.modules.eval.service import EvalService
 from app.modules.retriever.index import get_index_manager
@@ -40,6 +42,8 @@ class ServiceRegistry:
         self.credit = CreditAggregator(settings)
         self.eval = EvalService(settings)
         self.deps_health = DepsHealthCache(ttl_seconds=60.0)
+        self.cipher = RSATransportCipher(settings.rsa_key_file)
+        self.auth = AuthService(settings=settings, cipher=self.cipher)
 
 
 _REGISTRY = ServiceRegistry()

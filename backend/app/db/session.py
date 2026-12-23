@@ -5,7 +5,7 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
@@ -40,9 +40,86 @@ def create_sqlite_engine(db_path: Path | str) -> Engine:
     return engine
 
 
+def _run_sqlite_migrations(engine: Engine) -> None:
+    """Idempotent in-place SQLite schema upgrades preserving existing data."""
+    with engine.begin() as conn:
+        for table_name, index_name in (
+            ("sessions", "idx_sessions_user"),
+            ("student_transcript", "idx_transcript_user"),
+        ):
+            cols = {
+                row[1]
+                for row in conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
+            }
+            if cols and "user_id" not in cols:
+                conn.execute(
+                    text(
+                        f"ALTER TABLE {table_name} "
+                        "ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"
+                    )
+                )
+            if cols:
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS {index_name} "
+                        f"ON {table_name} (user_id)"
+                    )
+                )
+
+        audit_sql = conn.execute(
+            text(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='audit_log'"
+            )
+        ).scalar()
+        if audit_sql and "auth_register" not in audit_sql:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE audit_log_new (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        ts TEXT NOT NULL,
+                        event_type TEXT NOT NULL,
+                        session_id INTEGER,
+                        message_id INTEGER,
+                        payload_json TEXT,
+                        duration_ms INTEGER,
+                        CONSTRAINT ck_audit_event_type CHECK (
+                            event_type IN (
+                                'refusal','citation','assertion_check','gate1_block',
+                                'parse_fail','api_error','degrade','manual_fix',
+                                'auth_register','auth_login_success','auth_login_fail',
+                                'auth_password_change','auth_key_rotate','auth_user_manage'
+                            )
+                        )
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO audit_log_new
+                        (id, ts, event_type, session_id, message_id, payload_json, duration_ms)
+                    SELECT
+                        id, ts, event_type, session_id, message_id, payload_json, duration_ms
+                    FROM audit_log
+                    """
+                )
+            )
+            conn.execute(text("DROP TABLE audit_log"))
+            conn.execute(text("ALTER TABLE audit_log_new RENAME TO audit_log"))
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_audit_ts "
+                    "ON audit_log (ts, event_type)"
+                )
+            )
+
+
 def init_db(engine: Engine) -> None:
-    """Create all 14 tables and indexes if they do not exist."""
+    """Create all tables/indexes and run idempotent in-place SQLite migrations."""
     Base.metadata.create_all(bind=engine)
+    _run_sqlite_migrations(engine)
 
 
 _ENGINE: Engine | None = None

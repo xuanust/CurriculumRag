@@ -9,19 +9,26 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.deps import get_registry
 from app.api.routes_admin import admin_router, public_docs_router
+from app.api.routes_auth import auth_router, super_admin_auth_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_credit import router as credit_router
 from app.api.routes_eval import router as eval_router
 from app.api.routes_health import router as health_router
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.db.session import get_engine
+from app.db.session import get_engine, get_session_factory
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     get_engine()
+    db = get_session_factory()()
+    try:
+        get_registry().auth.bootstrap_defaults(db)
+    finally:
+        db.close()
     yield
 
 
@@ -38,6 +45,8 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
 
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(super_admin_auth_router)
     app.include_router(chat_router)
     app.include_router(public_docs_router)
     app.include_router(admin_router)
