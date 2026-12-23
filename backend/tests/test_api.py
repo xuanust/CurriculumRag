@@ -31,7 +31,9 @@ def _parse_sse(raw: str) -> list[tuple[str, dict]]:
     return events
 
 
-def test_legacy_routes_removed_and_health_is_local_only(client, db_session, monkeypatch):
+def test_legacy_routes_removed_and_health_is_local_only(
+    client, db_session, user_headers, monkeypatch
+):
     seed_minimal_plans(db_session)
 
     # Confirm legacy MVP routes do not exist
@@ -39,7 +41,7 @@ def test_legacy_routes_removed_and_health_is_local_only(client, db_session, monk
     assert client.post("/api/admin/ingest").status_code == 404
     assert client.post("/api/credit/scrape").status_code == 404
 
-    # /api/health must NEVER make external HTTP requests
+    # /api/health must NEVER make external HTTP requests and stays public
     import httpx
 
     def _forbid_http(*_a, **_kw):
@@ -55,8 +57,12 @@ def test_legacy_routes_removed_and_health_is_local_only(client, db_session, monk
     assert body["db"] == "ok"
     assert body["documents_online"] == 2
 
+    # /api/health/deps requires admin JWT
+    assert client.get("/api/health/deps").status_code == 401
+    assert client.get("/api/health/deps", headers=user_headers).status_code == 403
 
-def test_admin_auth_and_write_gate(client):
+
+def test_admin_auth_and_write_gate(client, user_headers, super_admin_headers):
     assert client.get("/api/admin/documents").status_code == 401
     assert (
         client.get(
@@ -65,14 +71,14 @@ def test_admin_auth_and_write_gate(client):
         ).status_code
         == 401
     )
-    ok = client.get(
-        "/api/admin/documents",
-        headers={"Authorization": "Bearer test-admin-secret-token"},
-    )
+    assert client.get("/api/admin/documents", headers=user_headers).status_code == 403
+    ok = client.get("/api/admin/documents", headers=super_admin_headers)
     assert ok.status_code == 200
 
 
-def test_chat_session_sse_and_no_silent_echo_on_llm_error(client, db_session):
+def test_chat_session_sse_and_no_silent_echo_on_llm_error(
+    client, db_session, user_headers
+):
     seed_minimal_plans(db_session)
     reg = get_registry()
     reg.pipeline.llm = FakeLLMProvider("数据结构为专业基础课，4.0学分[1]。")
@@ -84,9 +90,19 @@ def test_chat_session_sse_and_no_silent_echo_on_llm_error(client, db_session):
     reg.pipeline.rerank_provider = FakeRerankProvider(score=0.9)
     reg.pipeline.reranker.provider = reg.pipeline.rerank_provider
 
+    # Unauthenticated access rejected
+    assert (
+        client.post(
+            "/api/chat/sessions",
+            json={"major": "软件工程", "enrollment_ym": "2023-09"},
+        ).status_code
+        == 401
+    )
+
     # Create session with 2023-09 enrollment_ym -> maps to 2020 plan
     s_resp = client.post(
         "/api/chat/sessions",
+        headers=user_headers,
         json={"major": "软件工程", "enrollment_ym": "2023-09"},
     )
     assert s_resp.status_code == 200
@@ -97,6 +113,7 @@ def test_chat_session_sse_and_no_silent_echo_on_llm_error(client, db_session):
     # Pre-2020-09 enrollment_ym refused cleanly
     s_bad = client.post(
         "/api/chat/sessions",
+        headers=user_headers,
         json={"major": "软件工程", "enrollment_ym": "2020-08"},
     )
     assert s_bad.status_code == 422
@@ -104,6 +121,7 @@ def test_chat_session_sse_and_no_silent_echo_on_llm_error(client, db_session):
     # Streamed query on 2024 plan
     q_resp = client.post(
         "/api/chat/query",
+        headers=user_headers,
         json={
             "question": "数据结构几学分？",
             "major": "软件工程",
@@ -126,6 +144,7 @@ def test_chat_session_sse_and_no_silent_echo_on_llm_error(client, db_session):
     reg.pipeline.query_understanding.llm = reg.pipeline.llm
     q_empty_rewrite = client.post(
         "/api/chat/query",
+        headers=user_headers,
         json={
             "session_key": s_data["session_key"],
             "question": "《量子计算导论》这门课几学分？",
@@ -143,6 +162,7 @@ def test_chat_session_sse_and_no_silent_echo_on_llm_error(client, db_session):
     reg.pipeline.generator.llm = fail_llm
     q_fail = client.post(
         "/api/chat/query",
+        headers=user_headers,
         json={"question": "数据结构几学分？", "major": "软件工程", "grade": 2024},
     )
     evs_fail = _parse_sse(q_fail.text)
@@ -151,11 +171,13 @@ def test_chat_session_sse_and_no_silent_echo_on_llm_error(client, db_session):
     assert "llm_failed" in evs_fail[-1][1]["degraded"]
 
 
-def test_admin_table_edit_incremental_and_lock_conflict(client, db_session):
+def test_admin_table_edit_incremental_and_lock_conflict(
+    client, db_session, super_admin_headers
+):
     _, d24 = seed_minimal_plans(db_session)
     reg = get_registry()
     reg.admin.embed = FakeEmbedProvider()
-    headers = {"Authorization": "Bearer test-admin-secret-token"}
+    headers = super_admin_headers
 
     # Check document detail
     detail = client.get(f"/api/admin/documents/{d24.id}?view=blocks", headers=headers)
@@ -237,7 +259,7 @@ def test_admin_table_edit_incremental_and_lock_conflict(client, db_session):
         reg.admin._op_lock.release()
 
 
-def test_eval_run_and_report_sanitized(client, db_session):
+def test_eval_run_and_report_sanitized(client, db_session, super_admin_headers):
     seed_minimal_plans(db_session)
     db_session.add(
         EvalCase(
@@ -251,7 +273,7 @@ def test_eval_run_and_report_sanitized(client, db_session):
     )
     db_session.commit()
 
-    headers = {"Authorization": "Bearer test-admin-secret-token"}
+    headers = super_admin_headers
     r = client.post(
         "/api/eval/run",
         headers=headers,
@@ -270,9 +292,12 @@ def test_eval_run_and_report_sanitized(client, db_session):
     assert runs_body["eval_cases_count"] == 1
     assert len(runs_body["items"]) == 1
     assert runs_body["items"][0]["run_code"] == "smoke-eval-1"
+    assert runs_body["items"][0]["operator"] == "superadmin"
 
 
-def test_read_only_helper_endpoints_for_frontend(client, db_session, tmp_path):
+def test_read_only_helper_endpoints_for_frontend(
+    client, db_session, tmp_path, user_headers, super_admin_headers
+):
     _, d24 = seed_minimal_plans(db_session)
     # Point d24 file_path to a fake PDF bytes file in tmp_path
     pdf_file = tmp_path / "SE-2024-PLAN-v1.pdf"
@@ -280,25 +305,34 @@ def test_read_only_helper_endpoints_for_frontend(client, db_session, tmp_path):
     d24.file_path = str(pdf_file)
     db_session.commit()
 
-    headers = {"Authorization": "Bearer test-admin-secret-token"}
+    headers = super_admin_headers
+    raw_user_token = user_headers["Authorization"].split(" ", 1)[1]
 
-    # 1. GET /api/documents/{doc_code}/file
-    f_resp = client.get("/api/documents/SE-2024-PLAN-v1/file")
+    # 1. GET /api/documents/{doc_code}/file (unauth 401, Bearer 200, ?token= 200)
+    assert client.get("/api/documents/SE-2024-PLAN-v1/file").status_code == 401
+    f_resp = client.get("/api/documents/SE-2024-PLAN-v1/file", headers=user_headers)
     assert f_resp.status_code == 200
     assert f_resp.headers["content-type"].startswith("application/pdf")
     assert f_resp.content.startswith(b"%PDF")
-    assert client.get("/api/documents/NON-EXISTENT/file").status_code == 404
+    f_q = client.get(f"/api/documents/SE-2024-PLAN-v1/file?token={raw_user_token}")
+    assert f_q.status_code == 200
+    assert f_q.content.startswith(b"%PDF")
+    assert (
+        client.get("/api/documents/NON-EXISTENT/file", headers=user_headers).status_code
+        == 404
+    )
 
-    # 2. GET /api/chunks/{chunk_id}/context
+    # 2. GET /api/chunks/{chunk_id}/context (unauth 401, auth 200)
     ch = db_session.query(Chunk).filter(Chunk.document_id == d24.id).first()
     assert ch is not None
-    c_resp = client.get(f"/api/chunks/{ch.id}/context")
+    assert client.get(f"/api/chunks/{ch.id}/context").status_code == 401
+    c_resp = client.get(f"/api/chunks/{ch.id}/context", headers=user_headers)
     assert c_resp.status_code == 200
     c_data = c_resp.json()
     assert c_data["chunk"]["chunk_id"] == ch.id
     assert c_data["block"]["block_id"] == ch.block_id
     assert c_data["has_pdf"] is True
-    assert client.get("/api/chunks/999999/context").status_code == 404
+    assert client.get("/api/chunks/999999/context", headers=user_headers).status_code == 404
 
     # 3. Enriched GET /api/admin/documents/{id}
     d_resp = client.get(f"/api/admin/documents/{d24.id}?view=full", headers=headers)

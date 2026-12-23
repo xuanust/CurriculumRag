@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import ServiceRegistry, get_registry
 from app.core.auth import require_admin, require_admin_write
-from app.db.models import EvalCase, EvalRun
+from app.db.models import EvalCase, EvalRun, User
 from app.db.session import get_db
 from app.schemas.eval import EvalReportResponse, EvalRunRequest, EvalRunResponse
 
@@ -48,13 +48,16 @@ def list_eval_runs(
     return {"eval_cases_count": total_cases, "items": items}
 
 
-@router.post("/run", response_model=EvalRunResponse, dependencies=[Depends(require_admin_write)])
+@router.post("/run", response_model=EvalRunResponse)
 async def run_eval(
     req: EvalRunRequest,
+    operator: User = Depends(require_admin_write),
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> EvalRunResponse:
-    res = await reg.eval.run_eval(db, req, pipeline=reg.pipeline)
+    res = await reg.eval.run_eval(
+        db, req, pipeline=reg.pipeline, operator=operator.username
+    )
     return EvalRunResponse(**res)
 
 

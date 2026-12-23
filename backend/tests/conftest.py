@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_registry
 from app.core.config import get_settings, now_iso
+from app.core.crypto import encrypt_with_public_key_pem
 from app.db.models import Block, Chunk, Course, Document
 from app.db.session import get_session_factory, reset_engine
 from app.main import create_app
@@ -95,7 +96,10 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("DB_PATH", str(db_file))
     monkeypatch.setenv("DATA_DIR", str(data_dir))
-    monkeypatch.setenv("ADMIN_TOKEN", "test-admin-secret-token")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-jwt-secret-key-for-pytest-32chars")
+    monkeypatch.setenv("SUPER_ADMIN_USERNAME", "superadmin")
+    monkeypatch.setenv("SUPER_ADMIN_PASSWORD", "Admin@2024")
+    monkeypatch.setenv("MASTER_ADMIN_REGISTER_KEY", "TEST-MASTER-KEY-2024")
     monkeypatch.setenv("ENABLE_ADMIN_WRITE", "true")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-ds-key-123456")
     monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test-dashscope-key-123456")
@@ -254,3 +258,60 @@ def seed_minimal_plans(db) -> tuple[Document, Document]:
 def client(isolated_env) -> TestClient:
     app = create_app()
     return TestClient(app)
+
+
+def login_as(client: TestClient, username: str, password: str) -> dict:
+    """Fetch RSA public key, encrypt password, log in, and return AuthResponse JSON."""
+    pk = client.get("/api/auth/public-key").json()
+    resp = client.post(
+        "/api/auth/login",
+        json={
+            "username": username,
+            "encrypted_password": encrypt_with_public_key_pem(
+                pk["public_key_pem"], password
+            ),
+            "key_id": pk["key_id"],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def register_user(
+    client: TestClient,
+    username: str,
+    password: str,
+    *,
+    role: str = "user",
+    admin_key: str | None = None,
+) -> dict:
+    """Fetch RSA public key, encrypt secrets, register user, and return AuthResponse JSON."""
+    pk = client.get("/api/auth/public-key").json()
+    payload = {
+        "username": username,
+        "encrypted_password": encrypt_with_public_key_pem(
+            pk["public_key_pem"], password
+        ),
+        "key_id": pk["key_id"],
+        "role": role,
+    }
+    if admin_key is not None:
+        payload["encrypted_admin_key"] = encrypt_with_public_key_pem(
+            pk["public_key_pem"], admin_key
+        )
+    resp = client.post("/api/auth/register", json=payload)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+@pytest.fixture()
+def super_admin_headers(client: TestClient) -> dict[str, str]:
+    settings = get_settings()
+    auth = login_as(client, settings.super_admin_username, settings.super_admin_password)
+    return {"Authorization": f"Bearer {auth['access_token']}"}
+
+
+@pytest.fixture()
+def user_headers(client: TestClient) -> dict[str, str]:
+    auth = register_user(client, "pytest_student", "Student123", role="user")
+    return {"Authorization": f"Bearer {auth['access_token']}"}

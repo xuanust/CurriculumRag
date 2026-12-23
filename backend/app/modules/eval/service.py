@@ -32,7 +32,12 @@ class EvalService:
         self.settings = settings or get_settings()
 
     async def run_eval(
-        self, db: Session, req: EvalRunRequest, pipeline: ChatPipeline | None = None
+        self,
+        db: Session,
+        req: EvalRunRequest,
+        pipeline: ChatPipeline | None = None,
+        *,
+        operator: str | None = None,
     ) -> dict[str, Any]:
         if db.query(EvalRun).filter(EvalRun.run_code == req.run_code).first():
             raise AppError(
@@ -58,7 +63,7 @@ class EvalService:
             corpus_hash=chash,
             case_count=len(cases),
             started_at=now_iso(),
-            operator="api",
+            operator=operator or "api",
         )
         db.add(run)
         db.commit()

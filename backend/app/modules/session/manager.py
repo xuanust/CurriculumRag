@@ -22,10 +22,12 @@ class SessionManager:
         enrollment_ym: str | None,
         grade: int | None,
         client_label: str | None = None,
+        user_id: int | None = None,
     ) -> ChatSession:
         ts = now_iso()
         sess = ChatSession(
             session_key=str(uuid.uuid4()),
+            user_id=user_id,
             major=major,
             enrollment_ym=enrollment_ym,
             grade=grade,
@@ -38,6 +40,48 @@ class SessionManager:
         db.commit()
         db.refresh(sess)
         return sess
+
+    def list_user_sessions(
+        self, db: DBSession, user_id: int, limit: int = 30
+    ) -> list[dict[str, Any]]:
+        sessions = (
+            db.query(ChatSession)
+            .filter(ChatSession.user_id == user_id)
+            .order_by(ChatSession.last_active_at.desc(), ChatSession.id.desc())
+            .limit(limit)
+            .all()
+        )
+        out: list[dict[str, Any]] = []
+        for s in sessions:
+            first_msg = (
+                db.query(Message.content)
+                .filter(Message.session_id == s.id, Message.role == "user")
+                .order_by(Message.id.asc())
+                .first()
+            )
+            txt = (first_msg[0] if first_msg else "").strip()
+            if txt:
+                short = f"{txt[:18]}…" if len(txt) > 18 else txt
+                title = f"{short} ({s.grade or ''}版)"
+            else:
+                title = f"{s.major} · {s.enrollment_ym or ''}（{s.grade or '-'}版）"
+            out.append(
+                {
+                    "session_key": s.session_key,
+                    "major": s.major,
+                    "enrollment_ym": s.enrollment_ym,
+                    "grade": s.grade,
+                    "title": title,
+                    "turn_count": s.turn_count,
+                    "created_at": s.created_at,
+                    "last_active_at": s.last_active_at,
+                }
+            )
+        return out
+
+    def delete_session(self, db: DBSession, session: ChatSession) -> None:
+        db.delete(session)
+        db.commit()
 
     def get_by_key(self, db: DBSession, session_key: str) -> ChatSession | None:
         return (

@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.deps import ServiceRegistry, get_registry
+from app.core.auth import require_admin
 from app.db.models import Document
 from app.db.session import get_db
 
@@ -39,7 +40,7 @@ def health_local(
     }
 
 
-@router.get("/health/deps")
+@router.get("/health/deps", dependencies=[Depends(require_admin)])
 async def health_deps(
     force: bool = False,
     reg: ServiceRegistry = Depends(get_registry),

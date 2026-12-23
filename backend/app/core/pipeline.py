@@ -94,7 +94,11 @@ class ChatPipeline:
         self.credit_agg = CreditAggregator(self.settings)
 
     async def run_stream(
-        self, db: DBSession, req: ChatQueryRequest
+        self,
+        db: DBSession,
+        req: ChatQueryRequest,
+        *,
+        user_id: int | None = None,
     ) -> AsyncIterator[str]:
         t0 = time.perf_counter()
         trace_id = uuid.uuid4().hex[:12]
@@ -125,6 +129,7 @@ class ChatPipeline:
                 enrollment_ym=enrollment_ym,
                 grade=version_ref.grade,
                 client_label="auto",
+                user_id=user_id,
             )
 
         history = self.sessions.get_recent_history(db, sess.id, limit_turns=5)
@@ -207,8 +212,16 @@ class ChatPipeline:
         credit_text = ""
         expected_credit_nums: list[float] | None = None
         if intent.intent == "credit" and req.options.student_hash:
-            summary = self.credit_agg.summarize(
-                db, req.options.student_hash, grade=grade, major=major
+            effective_hash = (
+                f"uid_{user_id}" if user_id is not None else req.options.student_hash
+            )
+            summary_obj = self.credit_agg.summarize(
+                db, effective_hash, grade=grade, major=major
+            )
+            summary = (
+                summary_obj.model_dump()
+                if hasattr(summary_obj, "model_dump")
+                else summary_obj
             )
             credit_text = json.dumps(summary, ensure_ascii=False)
             expected_credit_nums = [float(summary["total_earned"])]

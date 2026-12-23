@@ -75,6 +75,17 @@ class MessageItem(BaseModel):
     created_at: str
 
 
+class SessionListItem(BaseModel):
+    session_key: str
+    major: str
+    enrollment_ym: str | None = None
+    grade: int | None = None
+    title: str
+    turn_count: int
+    created_at: str
+    last_active_at: str
+
+
 class SessionDetailResponse(BaseModel):
     session_key: str
     major: str

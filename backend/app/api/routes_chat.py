@@ -6,7 +6,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import ServiceRegistry, get_registry
+from app.core.auth import require_user
 from app.core.errors import AppError
+from app.db.models import User
 from app.db.session import get_db
 from app.modules.version.resolver import VersionResolver
 from app.schemas.chat import (
@@ -15,15 +17,27 @@ from app.schemas.chat import (
     CreateSessionResponse,
     MessageItem,
     SessionDetailResponse,
+    SessionListItem,
     VersionRuleItem,
 )
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 
+@router.get("/sessions", response_model=list[SessionListItem])
+def list_sessions(
+    current_user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+    reg: ServiceRegistry = Depends(get_registry),
+) -> list[SessionListItem]:
+    items = reg.pipeline.sessions.list_user_sessions(db, current_user.id)
+    return [SessionListItem(**item) for item in items]
+
+
 @router.post("/sessions", response_model=CreateSessionResponse)
 def create_session(
     req: CreateSessionRequest,
+    current_user: User = Depends(require_user),
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> CreateSessionResponse:
@@ -60,6 +74,7 @@ def create_session(
         enrollment_ym=req.enrollment_ym,
         grade=resolved_grade,
         client_label=req.client_label,
+        user_id=current_user.id,
     )
     return CreateSessionResponse(
         session_key=sess.session_key,
@@ -75,6 +90,7 @@ def create_session(
 @router.get("/sessions/{key}", response_model=SessionDetailResponse)
 def get_session_detail(
     key: str,
+    current_user: User = Depends(require_user),
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> SessionDetailResponse:
@@ -84,6 +100,12 @@ def get_session_detail(
             code="SESSION_NOT_FOUND",
             message=f"会话 {key} 不存在",
             status_code=404,
+        )
+    if sess.user_id != current_user.id:
+        raise AppError(
+            code="FORBIDDEN",
+            message="无权访问该会话",
+            status_code=403,
         )
     msgs = reg.pipeline.sessions.get_session_messages(db, sess.id)
     return SessionDetailResponse(
@@ -96,14 +118,49 @@ def get_session_detail(
     )
 
 
+@router.delete("/sessions/{key}")
+def delete_session(
+    key: str,
+    current_user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+    reg: ServiceRegistry = Depends(get_registry),
+) -> dict[str, str]:
+    sess = reg.pipeline.sessions.get_by_key(db, key)
+    if not sess:
+        raise AppError(
+            code="SESSION_NOT_FOUND",
+            message=f"会话 {key} 不存在",
+            status_code=404,
+        )
+    if sess.user_id != current_user.id:
+        raise AppError(
+            code="FORBIDDEN",
+            message="无权访问该会话",
+            status_code=403,
+        )
+    reg.pipeline.sessions.delete_session(db, sess)
+    return {"deleted": key}
+
+
 @router.post("/query")
 async def chat_query(
     req: ChatQueryRequest,
+    current_user: User = Depends(require_user),
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> StreamingResponse:
+    if req.session_key:
+        sess = reg.pipeline.sessions.get_by_key(db, req.session_key)
+        if sess is not None and sess.user_id != current_user.id:
+            raise AppError(
+                code="FORBIDDEN",
+                message="无权访问该会话",
+                status_code=403,
+            )
+    if req.options.student_hash:
+        req.options.student_hash = f"uid_{current_user.id}"
     return StreamingResponse(
-        reg.pipeline.run_stream(db, req),
+        reg.pipeline.run_stream(db, req, user_id=current_user.id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

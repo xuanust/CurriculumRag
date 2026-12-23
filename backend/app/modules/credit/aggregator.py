@@ -177,6 +177,7 @@ class CreditAggregator:
         rows: list[PasteTranscriptRow],
         source: str = "paste",
         manual_overrides: dict[str, str] | None = None,
+        user_id: int | None = None,
     ) -> list[StudentTranscript]:
         """Persist transcript records with 4-level module mapping (replacing prior rows for student_hash)."""
         db.query(StudentTranscript).filter(
@@ -350,6 +351,7 @@ class CreditAggregator:
                             match_status = "matched"
 
             rec = StudentTranscript(
+                user_id=user_id,
                 student_hash=student_hash,
                 major=major,
                 grade=grade,
@@ -701,3 +703,86 @@ class CreditAggregator:
             note="缺口清单仅列出方案中未见于成绩记录的课程，不表示必须修读",
             disclaimer=MANDATORY_DISCLAIMER,
         )
+
+    def get_latest(
+        self,
+        db: Session,
+        *,
+        student_hash: str,
+        major: str | None = None,
+        grade: int | None = None,
+    ) -> dict[str, Any]:
+        q = db.query(StudentTranscript).filter(
+            StudentTranscript.student_hash == student_hash
+        )
+        if major:
+            q = q.filter(StudentTranscript.major == major)
+        records = q.order_by(StudentTranscript.id.asc()).all()
+        if not records:
+            return {
+                "has_data": False,
+                "major": major,
+                "grade": grade,
+                "rows": [],
+                "summary": None,
+            }
+
+        if major:
+            target_major = major
+        else:
+            latest_rec = max(records, key=lambda r: (r.imported_at or "", r.id))
+            target_major = latest_rec.major
+            records = [r for r in records if r.major == target_major]
+
+        target_grade = (
+            grade
+            if grade is not None
+            else next((r.grade for r in records if r.grade is not None), None)
+        )
+        rows = [
+            PasteTranscriptRow(
+                course_code=r.course_code_raw,
+                course_name=r.course_name_raw,
+                department=r.department,
+                credit=r.credit,
+                hours=r.hours,
+                score_raw=r.score_raw,
+                score_num=r.score_num,
+                grade_point=r.grade_point,
+                score_flag=r.score_flag,
+                semester=r.semester,
+                retake_semester=r.retake_semester,
+                exam_method=r.exam_method,
+                exam_nature=r.exam_nature,
+                course_attr=r.course_attr_raw,
+                course_nature=r.course_nature_raw,
+                gen_ed_category=r.gen_ed_category,
+            )
+            for r in records
+        ]
+        summary = self.summarize(
+            db, student_hash, grade=target_grade, major=target_major
+        )
+        return {
+            "has_data": True,
+            "major": target_major,
+            "grade": target_grade,
+            "rows": rows,
+            "summary": summary,
+        }
+
+    def clear_transcript(
+        self,
+        db: Session,
+        *,
+        student_hash: str,
+        major: str | None = None,
+    ) -> int:
+        q = db.query(StudentTranscript).filter(
+            StudentTranscript.student_hash == student_hash
+        )
+        if major:
+            q = q.filter(StudentTranscript.major == major)
+        deleted = q.delete()
+        db.commit()
+        return int(deleted)

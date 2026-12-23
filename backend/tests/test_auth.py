@@ -8,9 +8,10 @@ from sqlalchemy import inspect, text
 from app.api.deps import get_registry
 from app.core.config import get_settings, now_iso
 from app.core.crypto import encrypt_with_public_key_pem
-from app.db.models import AuditLog, SystemSecret, User
+from app.db.models import AuditLog, Chunk, SystemSecret, User
 from app.db.session import create_sqlite_engine, init_db
 from app.modules.auth.service import MASTER_REGISTER_KEY_NAME
+from tests.conftest import seed_minimal_plans
 
 
 def _get_pub_key(client) -> tuple[str, str]:
@@ -517,3 +518,167 @@ def test_sqlite_inplace_migration_preserves_existing_data(tmp_path):
         assert c.execute(text("SELECT COUNT(*) FROM audit_log")).scalar() == 2
 
     engine.dispose()
+
+
+def test_chat_session_isolation_between_users(client, db_session):
+    seed_minimal_plans(db_session)
+    ua = _register(client, "iso_user_a", "PassA1234").json()
+    ub = _register(client, "iso_user_b", "PassB1234").json()
+    ha = {"Authorization": f"Bearer {ua['access_token']}"}
+    hb = {"Authorization": f"Bearer {ub['access_token']}"}
+
+    r_create = client.post(
+        "/api/chat/sessions",
+        headers=ha,
+        json={"major": "软件工程", "enrollment_ym": "2024-09"},
+    )
+    assert r_create.status_code == 200
+    sess_key = r_create.json()["session_key"]
+
+    list_a = client.get("/api/chat/sessions", headers=ha)
+    list_b = client.get("/api/chat/sessions", headers=hb)
+    assert list_a.status_code == 200 and len(list_a.json()) == 1
+    assert list_a.json()[0]["session_key"] == sess_key
+    assert list_b.status_code == 200 and len(list_b.json()) == 0
+
+    # User B cannot view, query, or delete User A's session
+    assert client.get(f"/api/chat/sessions/{sess_key}", headers=hb).status_code == 403
+    assert (
+        client.delete(f"/api/chat/sessions/{sess_key}", headers=hb).status_code == 403
+    )
+    assert (
+        client.post(
+            "/api/chat/query",
+            headers=hb,
+            json={"session_key": sess_key, "question": "数据结构几学分？"},
+        ).status_code
+        == 403
+    )
+
+    # User A can view and delete own session
+    assert client.get(f"/api/chat/sessions/{sess_key}", headers=ha).status_code == 200
+    assert (
+        client.delete(f"/api/chat/sessions/{sess_key}", headers=ha).status_code == 200
+    )
+    assert client.get("/api/chat/sessions", headers=ha).json() == []
+
+
+def test_credit_isolation_latest_and_clear(client, db_session):
+    seed_minimal_plans(db_session)
+    ua = _register(client, "cred_user_a", "PassA1234").json()
+    ub = _register(client, "cred_user_b", "PassB1234").json()
+    ha = {"Authorization": f"Bearer {ua['access_token']}"}
+    hb = {"Authorization": f"Bearer {ub['access_token']}"}
+    uid_a = ua["user"]["id"]
+    uid_b = ub["user"]["id"]
+
+    # User A imports one 4.0-credit course
+    r_a = client.post(
+        "/api/credit/analyze",
+        headers=ha,
+        json={
+            "major": "软件工程",
+            "grade": 2024,
+            "rows": [
+                {
+                    "course_code": "800ZP023",
+                    "course_name": "数据结构",
+                    "credit": 4.0,
+                    "score_raw": "90",
+                    "score_num": 90.0,
+                }
+            ],
+        },
+    )
+    assert r_a.status_code == 200
+    data_a = r_a.json()
+    assert data_a["student_hash"] == f"uid_{uid_a}"
+    assert data_a["total_earned"] == 4.0
+
+    # User B tries to forge User A's student_hash on analyze & gap -> isolated to User B
+    r_b = client.post(
+        "/api/credit/analyze",
+        headers=hb,
+        json={
+            "student_hash": f"uid_{uid_a}",
+            "major": "软件工程",
+            "grade": 2024,
+            "rows": [],
+        },
+    )
+    assert r_b.status_code == 200
+    assert r_b.json()["student_hash"] == f"uid_{uid_b}"
+    assert r_b.json()["total_earned"] == 0.0
+
+    r_gap_b = client.get(
+        f"/api/credit/gap?student_hash=uid_{uid_a}&major=软件工程&grade=2024&module_code=专业基础课",
+        headers=hb,
+    )
+    assert r_gap_b.status_code == 200
+    assert r_gap_b.json()["earned_credit"] == 0.0
+
+    # User A retrieves latest persisted transcript & summary
+    r_latest = client.get("/api/credit/latest?major=软件工程&grade=2024", headers=ha)
+    assert r_latest.status_code == 200
+    latest_body = r_latest.json()
+    assert latest_body["has_data"] is True
+    assert len(latest_body["rows"]) == 1
+    assert latest_body["summary"]["total_earned"] == 4.0
+
+    # User B's latest is empty
+    assert (
+        client.get("/api/credit/latest?major=软件工程&grade=2024", headers=hb).json()[
+            "has_data"
+        ]
+        is False
+    )
+
+    # User A clears transcript
+    r_del = client.delete("/api/credit/transcript?major=软件工程", headers=ha)
+    assert r_del.status_code == 200
+    assert r_del.json()["deleted"] == 1
+    assert (
+        client.get("/api/credit/latest?major=软件工程&grade=2024", headers=ha).json()[
+            "has_data"
+        ]
+        is False
+    )
+
+
+def test_business_routes_rbac_and_pdf_query_token(client, db_session, tmp_path):
+    _, d24 = seed_minimal_plans(db_session)
+    pdf_file = tmp_path / "SE-2024-PLAN-v1.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4\n%fake\n")
+    d24.file_path = str(pdf_file)
+    db_session.commit()
+
+    ch = db_session.query(Chunk).filter(Chunk.document_id == d24.id).first()
+    assert ch is not None
+
+    # Open health endpoint
+    assert client.get("/api/health").status_code == 200
+
+    # Protected endpoints reject unauthenticated requests with 401
+    assert client.get("/api/documents").status_code == 401
+    assert client.get(f"/api/chunks/{ch.id}/context").status_code == 401
+    assert client.get("/api/documents/SE-2024-PLAN-v1/file").status_code == 401
+    assert client.post("/api/credit/parse-paste", json={"text": ""}).status_code == 401
+    assert client.get("/api/credit/latest").status_code == 401
+    assert client.get("/api/health/deps").status_code == 401
+
+    ua = _register(client, "rbac_student", "Student123").json()
+    tok = ua["access_token"]
+    hu = {"Authorization": f"Bearer {tok}"}
+
+    assert client.get("/api/documents", headers=hu).status_code == 200
+    assert client.get(f"/api/chunks/{ch.id}/context", headers=hu).status_code == 200
+    assert (
+        client.post("/api/credit/parse-paste", headers=hu, json={"text": ""}).status_code
+        == 200
+    )
+    assert client.get("/api/credit/latest", headers=hu).status_code == 200
+    assert client.get("/api/health/deps", headers=hu).status_code == 403
+
+    # Query token works for PDF inline preview, invalid token rejected
+    assert client.get(f"/api/documents/SE-2024-PLAN-v1/file?token={tok}").status_code == 200
+    assert client.get("/api/documents/SE-2024-PLAN-v1/file?token=bad").status_code == 401

@@ -48,7 +48,7 @@ class ParsePasteResponse(BaseModel):
 
 
 class CreditAnalyzeRequest(BaseModel):
-    student_hash: str = Field(..., min_length=1)
+    student_hash: str | None = None
     major: str = "软件工程"
     enrollment_ym: str | None = None
     grade: int | None = None
@@ -88,6 +88,14 @@ class CreditAnalyzeResponse(BaseModel):
     reconciliation: ReconciliationReport
     warnings: list[str] = Field(default_factory=list)
     disclaimer: str
+
+
+class LatestCreditResponse(BaseModel):
+    has_data: bool
+    major: str | None = None
+    grade: int | None = None
+    rows: list[PasteTranscriptRow] = Field(default_factory=list)
+    summary: CreditAnalyzeResponse | None = None
 
 
 class GapReportResponse(BaseModel):

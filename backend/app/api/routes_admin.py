@@ -12,10 +12,15 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import ServiceRegistry, get_registry
-from app.core.auth import require_admin, require_admin_write
+from app.core.auth import (
+    require_admin,
+    require_admin_write,
+    require_user,
+    require_user_or_query_token,
+)
 from app.core.config import BACKEND_DIR, REPO_ROOT, get_settings
 from app.core.errors import AppError
-from app.db.models import Block, Chunk, Course, Document, ParseIssue
+from app.db.models import Block, Chunk, Course, Document, ParseIssue, User
 from app.db.session import get_db
 from app.schemas.admin import (
     BaselineImportRequest,
@@ -63,7 +68,11 @@ def _doc_summary(db: Session, d: Document) -> DocumentSummary:
     )
 
 
-@public_docs_router.get("/documents", response_model=list[DocumentSummary])
+@public_docs_router.get(
+    "/documents",
+    response_model=list[DocumentSummary],
+    dependencies=[Depends(require_user)],
+)
 def list_public_documents(
     major: str | None = None,
     grade: int | None = None,
@@ -90,7 +99,10 @@ def _resolve_doc_file(file_path: str) -> Path | None:
     return None
 
 
-@public_docs_router.get("/documents/{doc_code}/file")
+@public_docs_router.get(
+    "/documents/{doc_code}/file",
+    dependencies=[Depends(require_user_or_query_token)],
+)
 def get_document_file(
     doc_code: str,
     db: Session = Depends(get_db),
@@ -106,7 +118,10 @@ def get_document_file(
     return FileResponse(resolved, media_type=media, content_disposition_type="inline")
 
 
-@public_docs_router.get("/chunks/{chunk_id}/context")
+@public_docs_router.get(
+    "/chunks/{chunk_id}/context",
+    dependencies=[Depends(require_user)],
+)
 def get_chunk_context(
     chunk_id: int,
     db: Session = Depends(get_db),
@@ -538,12 +553,15 @@ def list_baselines(
     ]
 
 
-@admin_router.put("/baselines", response_model=BaselineItem, dependencies=[Depends(require_admin_write)])
+@admin_router.put("/baselines", response_model=BaselineItem)
 def upsert_baseline(
     item: BaselineInput,
+    operator: User = Depends(require_admin_write),
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> BaselineItem:
+    if item.status == "confirmed" and not item.confirmed_by:
+        item.confirmed_by = operator.username
     b = reg.admin.upsert_baseline(db, item)
     return BaselineItem(
         id=b.id,
