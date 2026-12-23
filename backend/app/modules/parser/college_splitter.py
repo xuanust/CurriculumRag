@@ -1,0 +1,225 @@
+"""Automatic multi-major college PDF splitter and rule-profile generator."""
+from __future__ import annotations
+
+import hashlib
+import re
+from pathlib import Path
+from typing import Any
+
+import pdfplumber
+import yaml
+
+from app.core.config import get_settings
+from app.modules.parser.cmap_repair import build_pdf_font_char_map, repair_pdfplumber_page
+
+MAJOR_CODE_MAP: dict[str, str] = {
+    "软件工程": "SE",
+    "网络空间安全": "CYBER",
+    "新闻学": "JOUR",
+    "广播电视学": "RTV",
+    "广告学": "ADV",
+    "播音与主持艺术": "BC",
+    "计算机科学与技术": "CS",
+    "人工智能": "AI",
+    "数据科学与大数据技术": "DS",
+    "物联网工程": "IOT",
+    "信息安全": "INFOSEC",
+    "电子信息工程": "EE",
+    "通信工程": "CE",
+    "自动化": "AUTO",
+}
+
+_STANDALONE_PLAN_RE = re.compile(
+    r"^(?!◇|※|《|\"|!)([一-龥A-Za-z0-9·]{2,20})专业(?:\s*(?:20\d{2})\s*版)?\s*培养方案"
+)
+_CLASS_PLAN_RE = re.compile(
+    r"^(?!◇|※|《|\"|!)([一-龥A-Za-z0-9ⅡI]{2,20}类)(?:专业)?\s*(?:(20\d{2})\s*版)?\s*培养方案"
+)
+_SUB_MAJOR_RE = re.compile(
+    r"^1\.([2-9])\s*([一-龥]{2,16})专业[（(]"
+)
+_YEAR_RE = re.compile(r"(20(?:19|20|21|22|23|24|25|26))")
+
+
+def resolve_major_code(major: str) -> str:
+    if major in MAJOR_CODE_MAP:
+        return MAJOR_CODE_MAP[major]
+    digest = hashlib.sha1(major.encode("utf-8")).hexdigest()[:4].upper()
+    return f"MAJ{digest}"
+
+
+def _infer_year(text: str, filename: str) -> int:
+    m = _YEAR_RE.search(text) or _YEAR_RE.search(filename)
+    if m:
+        yr = int(m.group(1))
+        return 2020 if yr <= 2022 else 2024
+    return 2024
+
+
+def split_college_pdf(pdf_path: Path | str) -> list[dict[str, Any]]:
+    """Scan a college PDF and split it into per-major plan specifications.
+
+    Supports both independent per-major page sections (e.g. 2024 edition PDFs)
+    and shared broad-category ('大类') sections (e.g. 2020 edition PDFs).
+    """
+    path = Path(pdf_path)
+    font_map = build_pdf_font_char_map(path)
+    default_grade = _infer_year("", path.name)
+
+    page_lines: list[list[str]] = []
+    page_has_fbm: list[bool] = []
+    with pdfplumber.open(str(path)) as pdf:
+        for page in pdf.pages:
+            has_fbm = any(
+                "FzBookMaker" in (c.get("fontname", "") or "") for c in page.chars
+            )
+            page_has_fbm.append(has_fbm)
+            if has_fbm:
+                repair_pdfplumber_page(page, font_map)
+            txt = page.extract_text() or ""
+            page_lines.append([ln.strip() for ln in txt.splitlines() if ln.strip()])
+
+    total_pages = len(page_lines)
+    markers: list[dict[str, Any]] = []
+
+    for idx, lines in enumerate(page_lines):
+        pno = idx + 1
+        head_lines = lines[:12]
+        if any(ln in ("目 录", "目录") for ln in head_lines[:5]):
+            continue
+        for ln in head_lines:
+            # Skip running page headers / table of contents lines with dots
+            if "……" in ln or ".." in ln or ln.startswith(("◇", "※", "《", "\"", "!")):
+                continue
+            m_cls = _CLASS_PLAN_RE.match(ln)
+            if m_cls:
+                yr = int(m_cls.group(2)) if m_cls.group(2) else default_grade
+                markers.append(
+                    {"kind": "class", "start_page": pno, "name": m_cls.group(1), "grade": yr}
+                )
+                break
+            m_maj = _STANDALONE_PLAN_RE.match(ln)
+            if m_maj and "本科" not in m_maj.group(1) and "类" not in m_maj.group(1):
+                yr = _infer_year(" ".join(head_lines), path.name)
+                markers.append(
+                    {"kind": "single", "start_page": pno, "name": m_maj.group(1), "grade": yr}
+                )
+                break
+
+    if not markers:
+        return []
+
+    specs: list[dict[str, Any]] = []
+    for i, mk in enumerate(markers):
+        p_start = mk["start_page"]
+        p_end = (markers[i + 1]["start_page"] - 1) if (i + 1 < len(markers)) else total_pages
+        # Trim trailing blank page between majors
+        while p_end > p_start and len(page_lines[p_end - 1]) <= 1:
+            p_end -= 1
+
+        grade = mk["grade"]
+        eff_ym = f"{grade:04d}-09"
+        has_fbm = any(page_has_fbm[p_start - 1 : p_end])
+
+        if mk["kind"] == "single":
+            major = mk["name"]
+            mcode = resolve_major_code(major)
+            doc_code = f"{mcode}-{grade}-PLAN-v1"
+            specs.append(
+                {
+                    "path": path,
+                    "doc_code": doc_code,
+                    "title": f"{major}专业培养方案（{grade}版）",
+                    "major": major,
+                    "grade": grade,
+                    "effective_from_ym": eff_ym,
+                    "is_answerable": 1,
+                    "page_range": [p_start, p_end],
+                    "cmap_repair": has_fbm,
+                    "exclude_sections": ["辅修"],
+                }
+            )
+        else:
+            # Shared broad-category section: collect sub-majors from section 1
+            sub_majors: list[str] = []
+            for p in range(p_start - 1, min(p_end, p_start + 1)):
+                for ln in page_lines[p]:
+                    sm = _SUB_MAJOR_RE.match(ln)
+                    if sm:
+                        m_name = sm.group(2).strip()
+                        if m_name not in sub_majors:
+                            sub_majors.append(m_name)
+
+            for major in sub_majors:
+                mcode = resolve_major_code(major)
+                doc_code = f"{mcode}-{grade}-PLAN-v1"
+                others = [o for o in sub_majors if o != major]
+                excl_secs: list[str] = ["辅修"]
+                excl_rows: list[str] = []
+                for o in others:
+                    excl_secs.extend(
+                        [
+                            f"{o}专业",
+                            f"仅{o}专业",
+                            f"{o}专业核心课",
+                            f"{o}专业矩阵图",
+                            f"{o}专业支撑关系矩阵图",
+                        ]
+                    )
+                    excl_rows.append(f"{o}卓越计划")
+                specs.append(
+                    {
+                        "path": path,
+                        "doc_code": doc_code,
+                        "title": f"{major}专业培养方案（{grade}版）",
+                        "major": major,
+                        "grade": grade,
+                        "effective_from_ym": eff_ym,
+                        "is_answerable": 1,
+                        "page_range": [p_start, p_end],
+                        "cmap_repair": has_fbm,
+                        "exclude_sections": excl_secs,
+                        "exclude_row_markers": excl_rows,
+                    }
+                )
+
+    return specs
+
+
+def ensure_rule_profile_yaml(spec: dict[str, Any], rules_dir: Path | None = None) -> Path:
+    """Create a YAML override rule file if one does not already exist for doc_code."""
+    rdir = rules_dir or get_settings().parse_rules_path
+    rdir.mkdir(parents=True, exist_ok=True)
+    target = rdir / f"{spec['doc_code']}.yaml"
+    if target.exists():
+        return target
+    payload: dict[str, Any] = {
+        "page_range": spec.get("page_range"),
+        "cmap_repair": bool(spec.get("cmap_repair", False)),
+    }
+    if spec.get("exclude_sections"):
+        payload["exclude_sections"] = spec["exclude_sections"]
+    if spec.get("exclude_row_markers"):
+        payload["exclude_row_markers"] = spec["exclude_row_markers"]
+    target.write_text(
+        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    return target
+
+
+def discover_plans_in_docs(
+    docs_dir: Path, *, write_missing_rules: bool = True
+) -> list[dict[str, Any]]:
+    """Discover and split all college curriculum PDFs inside `docs/`."""
+    all_specs: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    for pdf_path in sorted(docs_dir.glob("*培养方案*.pdf")):
+        for spec in split_college_pdf(pdf_path):
+            if spec["doc_code"] in seen_codes:
+                continue
+            seen_codes.add(spec["doc_code"])
+            if write_missing_rules:
+                ensure_rule_profile_yaml(spec)
+            all_specs.append(spec)
+    return all_specs

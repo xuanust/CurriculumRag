@@ -1,0 +1,10 @@
+page_range: [11, 25]
+cmap_repair: false
+exclude_sections:
+  - 新闻学专业
+  - 仅新闻学专业
+  - 新闻学专业核心课
+  - 广播电视学专业
+  - 仅广播电视学专业
+  - 广播电视学专业核心课
+  - 辅修

@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import openpyxl
 import pytest
+import yaml
 
+from app.core.config import REPO_ROOT
 from app.core.errors import AppError
 from app.modules.credit.aggregator import MANDATORY_DISCLAIMER, CreditAggregator
 from app.modules.credit.file_parser import parse_transcript_file
@@ -147,3 +150,53 @@ def test_credit_aggregation_retake_failed_baseline_and_conservation(db_session):
             assert m.required_credit is None
             assert m.gap is None
             assert m.baseline_status == "missing"
+
+
+def test_real_ncu_16col_transcript_paste_and_2020_aggregation(db_session):
+    seed_minimal_plans(db_session)
+    bl_data = yaml.safe_load(
+        (REPO_ROOT / "baselines" / "official_baselines.yaml").read_text(encoding="utf-8")
+    )
+    se20_items = [
+        BaselineInput(**e)
+        for e in bl_data["items"]
+        if e["major"] == "软件工程" and e["grade"] == 2020
+    ]
+    admin = DocumentAdminService()
+    admin.import_baselines(db_session, se20_items)
+
+    raw_txt = (REPO_ROOT / "docs" / "测试成绩单.txt").read_text(encoding="utf-8")
+    parsed = parse_paste_transcript(html=None, text=raw_txt)
+    assert len(parsed.parsed_rows) == 61
+    assert [w.seq for w in parsed.incomplete_rows] == [20, 40, 60, 65]
+
+    by_seq = {r.seq: r for r in parsed.parsed_rows}
+    assert by_seq[2].credit == 1.0 and by_seq[2].score_raw == "P"
+    assert by_seq[23].credit == 2.0 and by_seq[23].score_num == 65.0
+    assert by_seq[30].credit == 2.0 and by_seq[30].score_num == 60.0
+    assert by_seq[31].credit == 3.0 and by_seq[31].score_num == 80.0
+    assert by_seq[52].credit == 2.0 and by_seq[52].score_num == 20.0
+    assert by_seq[53].credit == 1.0 and by_seq[53].score_raw == "C"
+    assert by_seq[59].credit == 4.0 and by_seq[59].score_num == 29.0
+
+    agg = CreditAggregator()
+    agg.import_transcript(
+        db_session,
+        student_hash="stu_real_se23",
+        major="软件工程",
+        grade=2020,
+        rows=parsed.parsed_rows,
+    )
+    summary = agg.summarize(db_session, "stu_real_se23", grade=2020, major="软件工程")
+    assert summary.reconciliation.raw_total_credit == 129.5
+    assert summary.reconciliation.failed_excluded == 9.5
+    assert summary.reconciliation.earned_credit == 120.0
+    assert summary.reconciliation.diff == 0.0
+    assert summary.reconciliation.passed is True
+    assert summary.unmatched == []
+    assert summary.baseline_missing == []
+    assert all(m.baseline_status == "confirmed" for m in summary.modules)
+
+    by_mod = {m.module_code: m for m in summary.modules}
+    assert by_mod["公共基础课"].earned_credit == 52.5 and by_mod["公共基础课"].gap == 0.0
+    assert by_mod["非学位课程"].earned_credit == 3.0 and by_mod["非学位课程"].gap == 3.0

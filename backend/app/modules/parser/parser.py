@@ -9,7 +9,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from app.modules.parser.cmap_repair import repair_pdfplumber_page
+from app.modules.parser.cmap_repair import build_pdf_font_char_map, repair_pdfplumber_page
 from app.modules.parser.rules import ParserProfile, load_parser_profile
 
 _CONTROL_SPACE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]+")
@@ -19,9 +19,20 @@ _COURSE_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 # Heading regexes (§3.2.2 + 2020/2024 numbered headings like 5.3.1 / 1.2)
 _L1_CN_RE = re.compile(r"^([一二三四五六七八九十]+)\s*、\s*(.+)$")
 _L1_NUM_RE = re.compile(r"^(\d{1,2})\s+([^\d\s].+)$")
+_L1_DOT_RE = re.compile(r"^(\d{1,2})\.\s*([^\d\s].+)$")
+_L1_CHAPTER_KWS = (
+    "基本信息",
+    "培养目标",
+    "毕业要求",
+    "课程体系",
+    "课程设置",
+    "辅修",
+    "矩阵图",
+    "拓扑",
+)
 _L2_CN_RE = re.compile(r"^[（(]([一二三四五六七八九十]+)[）)]\s*(.+)$")
-_L2_NUM_RE = re.compile(r"^(\d{1,2}\.\d{1,2})\s*(.+)$")
-_L3_NUM_RE = re.compile(r"^(\d{1,2}\.\d{1,2}\.\d{1,2})\s*(.+)$")
+_L2_NUM_RE = re.compile(r"^(\d{1,2}\.\d{1,2})\.?\s*(.+)$")
+_L3_NUM_RE = re.compile(r"^(\d{1,2}\.\d{1,2}\.\d{1,2})\.?\s*(.+)$")
 _L3_ITEM_RE = re.compile(r"^(\d{1,2})[\.、]\s*(.+)$")
 _TABLE_TITLE_RE = re.compile(r"^[（(]?表\s*(\d+(?:-\d+)?)[）)]?\s*[：:．.]?\s*(.+)$")
 
@@ -168,6 +179,7 @@ class Parser:
 
         fitz_doc = pymupdf.open(str(path))
         total_pages = len(fitz_doc)
+        pdf_font_map = build_pdf_font_char_map(path)
 
         if profile.page_range and len(profile.page_range) == 2:
             p_start = max(1, int(profile.page_range[0]))
@@ -236,8 +248,12 @@ class Parser:
         with pdfplumber.open(str(path)) as pdf:
             for pno in range(p_start, p_end + 1):
                 page = pdf.pages[pno - 1]
-                if profile.cmap_repair:
-                    repair_pdfplumber_page(page)
+                has_fbm = any(
+                    "FzBookMaker" in (c.get("fontname", "") or "")
+                    for c in page.chars
+                )
+                if profile.cmap_repair or has_fbm:
+                    repair_pdfplumber_page(page, pdf_font_map)
 
                 raw_page_text = page.extract_text() or ""
                 total_extracted_chars += len(raw_page_text.strip())
@@ -303,14 +319,28 @@ class Parser:
                                     )
                                 )
                             # Check section exclusion (e.g. 网络空间安全专业核心课)
-                            if any(ex in line for ex in profile.exclude_sections):
+                            head_main = re.split(r"[（(]", line, maxsplit=1)[0]
+                            is_shared_module = any(
+                                sk in head_main
+                                for sk in (
+                                    "公共基础",
+                                    "通识教育",
+                                    "专业类平台",
+                                    "个性选修",
+                                    "专业选修",
+                                    "创新创业",
+                                )
+                            )
+                            if (
+                                not is_shared_module
+                                and any(ex in line for ex in profile.exclude_sections)
+                            ):
                                 excluded_section = True
                                 excluded_section_level = h_level
                                 continue
                             # Exit excluded section when reaching a sibling/parent heading not excluded
                             if excluded_section and (
                                 h_level <= excluded_section_level
-                                or "软件工程" in line
                                 or "创新创业" in line
                             ):
                                 excluded_section = False
@@ -666,6 +696,16 @@ class Parser:
                 sz = fitz_sizes.get(line, median_size)
                 ambiguous = sz < median_size - 0.5
                 return (1, num_str, title, ambiguous)
+        if _L1_DOT_RE.match(line):
+            m = _L1_DOT_RE.match(line)
+            num_str = m.group(1)
+            title = m.group(2)
+            sz = fitz_sizes.get(line, median_size)
+            if int(num_str) <= 12 and (
+                any(kw in title for kw in _L1_CHAPTER_KWS)
+                or (len(title) <= 22 and sz >= median_size + 0.5)
+            ):
+                return (1, num_str, title, False)
         if _TABLE_TITLE_RE.match(line):
             m = _TABLE_TITLE_RE.match(line)
             return (3, m.group(1), m.group(2), False)
@@ -769,15 +809,28 @@ class Parser:
         # Detect vertical merge spans via pdfplumber cell bboxes (R2)
         data_rows_raw = grid[data_start + header_rows_count :]
         rows_out: list[dict[str, Any]] = []
-        active_sub_module = banner_sub_module or current_module
-        skip_excluded_rows = False
+        active_sub_module = current_module or banner_sub_module
+        sub_direction_note: str | None = banner_sub_module if current_module and banner_sub_module else None
+        skip_excluded_rows = bool(
+            banner_sub_module and any(m in banner_sub_module for m in profile.exclude_row_markers)
+        )
         prev_values: list[str] = [""] * ncols
         inherited_streak: list[int] = [0] * ncols
 
-        # Optional cell geometry check for vertical merging
+        # Optional cell geometry check for vertical merging & 2D horizontal span exclusion
         row_bboxes = []
+        col_left_x: list[float] = []
+        col_mid_x: list[float] = []
+        all_tbl_cells: list[tuple[float, float, float, float]] = []
         if tobj is not None and hasattr(tobj, "rows"):
             row_bboxes = tobj.rows[data_start + header_rows_count :]
+            all_tbl_cells = list(getattr(tobj, "cells", []) or [])
+            if hasattr(tobj, "columns"):
+                col_left_x = [float(col.bbox[0]) for col in tobj.columns[:ncols]]
+                col_mid_x = [
+                    (float(col.bbox[0]) + float(col.bbox[2])) / 2.0
+                    for col in tobj.columns[:ncols]
+                ]
 
         for ri, row_cells in enumerate(data_rows_raw):
             if len(row_cells) != ncols:
@@ -796,41 +849,81 @@ class Parser:
             if not joined_row:
                 continue
 
+            banner = _is_banner_row(row_cells)
+            if banner is not None:
+                if any(marker in banner for marker in profile.exclude_row_markers):
+                    skip_excluded_rows = True
+                else:
+                    skip_excluded_rows = False
+                    active_sub_module = current_module or banner
+                    sub_direction_note = banner if current_module else None
+                continue
+
             # Check row-level exclusion marker (e.g. "网络空间安全卓越计划方向修以下三门课程")
             if any(marker in joined_row for marker in profile.exclude_row_markers):
                 skip_excluded_rows = True
                 continue
             if skip_excluded_rows:
-                # Exit exclusion only if a software-engineering banner appears
-                if "软件工程" in joined_row:
-                    skip_excluded_rows = False
-                else:
-                    continue
-
-            banner = _is_banner_row(row_cells)
-            if banner is not None:
-                active_sub_module = banner
                 continue
 
             is_sub = _is_subtotal_row(row_cells, profile.subtotal_keywords)
             cells_dict: dict[str, str] = {}
             inherited_fields: list[str] = []
 
+            row_y_mid: float | None = None
+            if ri < len(row_bboxes) and getattr(row_bboxes[ri], "bbox", None):
+                rb = row_bboxes[ri].bbox
+                row_y_mid = (float(rb[1]) + float(rb[3])) / 2.0
+
             for ci in range(ncols):
                 col_name = unique_headers[ci]
                 val = row_cells[ci]
-                # Vertical merge inheritance: if empty in a categorical first/last column
-                # and pdfplumber cell bbox is None (merged cell) -> inherit with marker
+                is_horiz_covered = False
                 is_merged_cell = (
                     ri < len(row_bboxes)
                     and ci < len(row_bboxes[ri].cells)
                     and row_bboxes[ri].cells[ci] is None
                 )
-                if not val and is_merged_cell and prev_values[ci] and not is_sub:
+                if is_merged_cell and ci < len(col_left_x):
+                    target_x0 = col_left_x[ci]
+                    if row_y_mid is not None and ci < len(col_mid_x) and all_tbl_cells:
+                        cx = col_mid_x[ci]
+                        for bx0, by0, bx1, by1 in all_tbl_cells:
+                            if bx0 <= cx <= bx1 and by0 <= row_y_mid <= by1:
+                                if float(bx0) < target_x0 - 3.0:
+                                    is_horiz_covered = True
+                                break
+                    if not is_horiz_covered:
+                        for k in range(ci - 1, -1, -1):
+                            if k < len(row_bboxes[ri].cells) and row_bboxes[ri].cells[k] is not None:
+                                if float(row_bboxes[ri].cells[k][2]) > target_x0 + 2.0:
+                                    is_horiz_covered = True
+                                break
+
+                # Vertical merge inheritance (only if cell belongs to this column's vertical span)
+                if (
+                    not val
+                    and is_merged_cell
+                    and not is_horiz_covered
+                    and prev_values[ci]
+                    and not is_sub
+                ):
                     val = prev_values[ci]
                     inherited_fields.append(col_name)
                     inherited_streak[ci] += 1
-                    if inherited_streak[ci] == 6:
+                    is_grouping_col = any(
+                        col_name.startswith(g)
+                        for g in (
+                            "备注",
+                            "课程体系",
+                            "模块",
+                            "类别",
+                            "通用标准课程类别",
+                            "培养目标",
+                            "素质要求",
+                        )
+                    ) or (current_module is None and ci == 0)
+                    if inherited_streak[ci] == 6 and not is_grouping_col:
                         issues.append(
                             IssueDraft(
                                 page_no=pno,
@@ -842,10 +935,12 @@ class Parser:
                             )
                         )
                 else:
-                    if val:
-                        prev_values[ci] = val
+                    prev_values[ci] = val
                     inherited_streak[ci] = 0
                 cells_dict[col_name] = val
+
+            if sub_direction_note and "备注" in cells_dict and not cells_dict["备注"]:
+                cells_dict["备注"] = sub_direction_note
 
             row_entry: dict[str, Any] = {
                 "row_no": len(rows_out) + 1,
@@ -867,7 +962,12 @@ class Parser:
                 if r["cells"].get("学分", "").strip()
             ]
             if credit_vals:
-                bad = [v for v in credit_vals if not _is_numeric_like(v)]
+                bad = [
+                    v
+                    for v in credit_vals
+                    if not _is_numeric_like(v)
+                    and not re.search(r"\d+(?:\.\d+)?\s*学分", v)
+                ]
                 if len(bad) / len(credit_vals) > 0.20:
                     issues.append(
                         IssueDraft(

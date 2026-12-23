@@ -12,6 +12,7 @@ from app.core.pipeline import ChatPipeline
 from app.db.models import Block, Chunk, Course, CurriculumBaseline, Document, ParseIssue
 from app.db.session import get_session_factory
 from app.modules.admin.service import DocumentAdminService, infer_doc_meta_from_filename
+from app.modules.parser.college_splitter import discover_plans_in_docs
 from app.modules.retriever.index import compute_corpus_hash
 from app.schemas.admin import BaselineInput
 from app.schemas.chat import ChatQueryOptions, ChatQueryRequest
@@ -20,6 +21,9 @@ import yaml
 
 
 def _default_plans() -> list[dict]:
+    discovered = discover_plans_in_docs(REPO_ROOT / "docs", write_missing_rules=True)
+    if discovered:
+        return discovered
     return [
         {
             "path": REPO_ROOT / "docs" / "软件学院2020培养方案.pdf",

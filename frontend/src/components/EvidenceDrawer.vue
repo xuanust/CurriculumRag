@@ -1,0 +1,336 @@
+<template>
+  <el-drawer
+    :model-value="visible"
+    title="原文证据定位抽屉"
+    size="48%"
+    direction="rtl"
+    @close="emit('update:visible', false)"
+  >
+    <div v-if="loading" class="drawer-loading">
+      <el-skeleton :rows="8" animated />
+    </div>
+
+    <div v-else-if="errorMsg" class="drawer-error">
+      <el-alert type="error" :title="errorMsg" :closable="false" show-icon />
+    </div>
+
+    <div v-else-if="ctx" class="drawer-body">
+      <div class="meta-card">
+        <div class="meta-title">
+          <el-tag size="small" type="primary">{{ ctx.chunk.doc_code }}</el-tag>
+          <span>{{ ctx.chunk.doc_title }}</span>
+        </div>
+        <div class="meta-path">
+          <span>目录路径：{{ ctx.block.path || '正文' }}</span>
+          <span>｜ 页码：第 {{ ctx.chunk.page_no }} 页</span>
+          <span v-if="ctx.chunk.row_no !== null">｜ 表格行号：第 {{ ctx.chunk.row_no }} 行</span>
+        </div>
+        <div v-if="ctx.chunk.is_subtotal" class="meta-subtotal-warn">
+          <el-tag type="warning" size="small" effect="dark">小计行警示</el-tag>
+          <span>该切片为选课池列出课程学分之和（小计行），并非毕业要求最低学分。</span>
+        </div>
+      </div>
+
+      <el-tabs v-model="activeTab" class="drawer-tabs">
+        <el-tab-pane label="结构化上下文定位" name="structured">
+          <div class="chunk-highlight-box">
+            <div class="section-label">命中的引用切片（chunk #{{ ctx.chunk.chunk_id }}）</div>
+            <pre class="chunk-pre">{{ ctx.chunk.text }}</pre>
+          </div>
+
+          <div v-if="ctx.block.table" class="parent-table-box">
+            <div class="section-label">
+              所属父表格邻近上下文（共 {{ ctx.block.table.total_rows }} 行，高亮为当前引用行）
+            </div>
+            <div class="table-scroll">
+              <table class="ctx-table">
+                <thead>
+                  <tr>
+                    <th style="width: 56px">行号</th>
+                    <th v-for="col in ctx.block.table.header" :key="col.col">
+                      {{ col.name }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="row in ctx.block.table.rows"
+                    :key="row.row_no"
+                    :class="{
+                      'is-target-row': row.row_no === ctx.block.table.target_row_no,
+                      'is-subtotal-row': row.is_subtotal,
+                    }"
+                  >
+                    <td class="row-no-cell">
+                      <span>{{ row.row_no }}</span>
+                      <el-tag
+                        v-if="row.is_subtotal"
+                        size="small"
+                        type="warning"
+                        style="margin-left: 4px"
+                      >
+                        小计
+                      </el-tag>
+                    </td>
+                    <td v-for="col in ctx.block.table.header" :key="col.col">
+                      {{ row.cells[col.name] ?? '' }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="ctx.block.table.footnotes.length" class="footnotes-box">
+              <div class="section-label">表注</div>
+              <p v-for="(fn, idx) in ctx.block.table.footnotes" :key="idx" class="fn-line">
+                {{ fn }}
+              </p>
+            </div>
+          </div>
+
+          <div v-else class="parent-prose-box">
+            <div class="section-label">所属父块完整文本（第 {{ ctx.block.page_start }}–{{ ctx.block.page_end }} 页）</div>
+            <div class="prose-content" v-html="highlightedProseHtml" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane v-if="ctx.has_pdf" label="原 PDF 页对照" name="pdf">
+          <div class="pdf-toolbar">
+            <span>已定位至 {{ ctx.chunk.doc_code }} 第 {{ ctx.chunk.page_no }} 页</span>
+            <a :href="pdfUrl" target="_blank" rel="noopener" class="pdf-ext-link">
+              在新窗口打开 PDF
+            </a>
+          </div>
+          <iframe :key="pdfUrl" :src="pdfUrl" class="pdf-frame" title="原培养方案 PDF 预览" />
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+  </el-drawer>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { apiFetch } from '@/api/http'
+import type { ChunkContextResponse } from '@/types/api'
+
+const props = defineProps<{
+  visible: boolean
+  chunkId: number | null
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:visible', val: boolean): void
+}>()
+
+const loading = ref(false)
+const errorMsg = ref('')
+const ctx = ref<ChunkContextResponse | null>(null)
+const activeTab = ref<'structured' | 'pdf'>('structured')
+
+watch(
+  () => [props.visible, props.chunkId] as const,
+  async ([vis, cid]) => {
+    if (!vis || !cid) return
+    activeTab.value = 'structured'
+    loading.value = true
+    errorMsg.value = ''
+    ctx.value = null
+    try {
+      ctx.value = await apiFetch<ChunkContextResponse>(`/api/chunks/${cid}/context`)
+    } catch (err: unknown) {
+      errorMsg.value = err instanceof Error ? err.message : '加载原文证据失败'
+    } finally {
+      loading.value = false
+    }
+  },
+  { immediate: true },
+)
+
+const pdfUrl = computed(() => {
+  if (!ctx.value) return ''
+  const code = encodeURIComponent(ctx.value.chunk.doc_code)
+  return `/api/documents/${code}/file#page=${ctx.value.chunk.page_no || 1}`
+})
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+const highlightedProseHtml = computed(() => {
+  if (!ctx.value) return ''
+  const plain = ctx.value.block.text_plain || ''
+  const span = ctx.value.block.highlight_span
+  if (!span || span.start < 0 || span.end <= span.start || span.end > plain.length) {
+    return escapeHtml(plain).replace(/\n/g, '<br/>')
+  }
+  const before = escapeHtml(plain.slice(0, span.start)).replace(/\n/g, '<br/>')
+  const mid = escapeHtml(plain.slice(span.start, span.end)).replace(/\n/g, '<br/>')
+  const after = escapeHtml(plain.slice(span.end)).replace(/\n/g, '<br/>')
+  return `${before}<mark class="hl-mark">${mid}</mark>${after}`
+})
+</script>
+
+<style scoped>
+.meta-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.meta-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.meta-path {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: #64748b;
+}
+
+.meta-subtotal-warn {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #b45309;
+  background: #fffbeb;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.section-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 6px;
+}
+
+.chunk-highlight-box {
+  margin-bottom: 14px;
+}
+
+.chunk-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: #1e3a8a;
+}
+
+.table-scroll {
+  max-height: 440px;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.ctx-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.ctx-table th {
+  position: sticky;
+  top: 0;
+  background: #f1f5f9;
+  text-align: left;
+  padding: 8px;
+  border-bottom: 1px solid #cbd5e1;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.ctx-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #334155;
+  vertical-align: top;
+}
+
+.ctx-table tr.is-subtotal-row td {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.ctx-table tr.is-target-row td {
+  background: #dbeafe;
+  color: #1e3a8a;
+  font-weight: 600;
+}
+
+.row-no-cell {
+  white-space: nowrap;
+  color: #64748b;
+}
+
+.footnotes-box {
+  margin-top: 10px;
+  background: #f8fafc;
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
+.fn-line {
+  margin: 2px 0;
+  font-size: 12px;
+  color: #475569;
+}
+
+.prose-content {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.7;
+  max-height: 440px;
+  overflow: auto;
+}
+
+.prose-content :deep(.hl-mark) {
+  background: #fef08a;
+  padding: 1px 2px;
+  border-radius: 3px;
+}
+
+.pdf-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  color: #475569;
+}
+
+.pdf-ext-link {
+  color: #1d4ed8;
+  text-decoration: none;
+}
+
+.pdf-frame {
+  width: 100%;
+  height: calc(100vh - 280px);
+  min-height: 460px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+</style>

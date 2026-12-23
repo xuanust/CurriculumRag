@@ -13,12 +13,38 @@ from app.schemas.credit import (
 )
 
 _SEMESTER_RE = re.compile(r"^20\d{2}-20\d{2}[春夏秋冬]季学期$")
+_RETAKE_SEM_RE = re.compile(r"^20\d{2}-20\d{2}(?:-\d+|[春夏秋冬]季学期)$")
 _COURSE_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 _NUM_RE = re.compile(r"^\d+(?:\.\d+)?$")
-_SCORE_RE = re.compile(r"^(?:\d+(?:\.\d+)?|[A-Za-z][+-]?|优|良|中|及格|不及格|通过|未通过|不通过|免修|合格|不合格)$")
-_ATTR_SET = {"必修", "选修", "限选", "任选", "必选"}
+_SCORE_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)?|[A-NP-Za-np-z][+-]?|优|良|中|及格|不及格|通过|未通过|不通过|免修|合格|不合格|缓考|缺考)$"
+)
+_NON_NUMERIC_SCORE_RE = re.compile(
+    r"^(?:[A-Za-z][+-]?|优|良|中|及格|不及格|通过|未通过|不通过|免修|合格|不合格|缓考|缺考)$"
+)
+_ATTR_SET = {"必修", "选修", "限选", "任选", "必选", "公选", "通选"}
 _EXAM_METHOD_SET = {"考试", "考查", "其它", "其他"}
-_EXAM_NATURE_SET = {"正常考试", "补考", "重修一", "重修二", "重修三", "缓考"}
+_EXAM_NATURE_RE = re.compile(r"^(?:正常考试|缓考|免修|旷考|(?:补考|重修)[一二三四五六123456]?)$")
+_HEADER_TOKENS = {
+    "序号",
+    "开课学期",
+    "课程编号",
+    "课程编码",
+    "课程名称",
+    "开课单位",
+    "成绩",
+    "成绩标识",
+    "学分",
+    "总学时",
+    "绩点",
+    "补重学期",
+    "考核方式",
+    "考试性质",
+    "课程属性",
+    "课程性质",
+    "通选课类别",
+}
+_DEPT_HINTS = ("学院", "部", "中心", "处", "室", "系", "馆")
 
 
 class _TableHTMLParser(HTMLParser):
@@ -193,21 +219,40 @@ def _parse_html_tables(
     return (rows_out, incomplete)
 
 
+def _strip_repeated_headers(lines: list[str]) -> list[str]:
+    """Remove repeated page-break header runs (4+ consecutive header token lines)."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if lines[i] in _HEADER_TOKENS:
+            j = i
+            while j < len(lines) and lines[j] in _HEADER_TOKENS:
+                j += 1
+            if (j - i) >= 4:
+                i = j
+                continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
 def _parse_text_state_machine(
     text: str,
 ) -> tuple[list[PasteTranscriptRow], list[IncompleteRowWarning]]:
     """Anchor-based plain-text state machine supporting line-per-cell & TSV clipboard text."""
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    if not lines:
+    raw_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not raw_lines:
         return ([], [])
 
     # Check TSV mode first (tab-separated rows from clipboard)
-    tsv_lines = [ln for ln in lines if "\t" in ln]
+    tsv_lines = [ln for ln in raw_lines if "\t" in ln]
     if len(tsv_lines) >= 2 and any("课程" in ln for ln in tsv_lines[:2]):
         html_rows = "<tr>" + "</tr><tr>".join(
             "".join(f"<td>{c}</td>" for c in ln.split("\t")) for ln in tsv_lines
         ) + "</tr>"
         return _parse_html_tables(f"<table>{html_rows}</table>")
+
+    lines = _strip_repeated_headers(raw_lines)
 
     # Line-per-cell anchor state machine: anchor is (seq_digits, semester, course_code)
     blocks: list[list[str]] = []
@@ -246,7 +291,6 @@ def _parse_text_state_machine(
 
         course_name = rest[0]
         tail = rest[1:]
-        # Find score_raw or numeric sequence [credit, hours, grade_point]
         credit: float | None = None
         hours: float | None = None
         grade_point: float | None = None
@@ -260,16 +304,18 @@ def _parse_text_state_machine(
         course_nature: str | None = None
         gen_ed: str | None = None
 
-        # Locate cluster of numeric fields (credit, hours, grade_point)
-        num_indices = [idx for idx, t in enumerate(tail) if _NUM_RE.match(t)]
-        # Typical order after course_name: [department?], score_raw, credit, hours, grade_point, ...
-        # Or [department?], credit, hours, score_raw, grade_point
         consumed: set[int] = set()
-        if tail and ("学院" in tail[0] or "部" in tail[0] or "中心" in tail[0]):
+        if (
+            tail
+            and any(k in tail[0] for k in _DEPT_HINTS)
+            and "课程" not in tail[0]
+            and "/" not in tail[0]
+        ):
             department = tail[0]
             consumed.add(0)
 
         # Claim tail categorical fields by dictionary/regex
+        nature_idx: int | None = None
         for idx, tok in enumerate(tail):
             if idx in consumed:
                 continue
@@ -279,31 +325,43 @@ def _parse_text_state_machine(
             elif tok in _EXAM_METHOD_SET and exam_method is None:
                 exam_method = tok
                 consumed.add(idx)
-            elif tok in _EXAM_NATURE_SET and exam_nature is None:
+            elif _EXAM_NATURE_RE.match(tok) and exam_nature is None:
                 exam_nature = tok
                 consumed.add(idx)
-            elif _SEMESTER_RE.match(tok) and retake_sem is None:
+            elif _RETAKE_SEM_RE.match(tok) and retake_sem is None:
                 retake_sem = tok
                 consumed.add(idx)
-            elif ("课程" in tok or "/" in tok or "思政" in tok or "通识" in tok or "平台" in tok or "核心" in tok) and course_nature is None:
+            elif (
+                "课程" in tok
+                or "/" in tok
+                or "思政" in tok
+                or "通识" in tok
+                or "平台" in tok
+                or "核心" in tok
+                or "选修" in tok
+            ) and course_nature is None:
                 course_nature = tok
+                nature_idx = idx
                 consumed.add(idx)
 
-        remaining = [tok for idx, tok in enumerate(tail) if idx not in consumed]
-        # Parse numbers/grade from remaining tokens
-        # Common layouts:
-        #   [score_raw, credit, hours, grade_point]  (e.g. ["87", "3.0", "48", "3.7"] or ["P", "1.0", "16", "0"])
-        #   [credit, hours, score_raw, grade_point]
-        nums_rem = [t for t in remaining if _NUM_RE.match(t)]
-        non_nums_rem = [t for t in remaining if not _NUM_RE.match(t)]
+        # Extract numeric tokens & optional non-numeric score / gen_ed category
+        nums_rem: list[str] = []
+        for idx, tok in enumerate(tail):
+            if idx in consumed:
+                continue
+            if _NUM_RE.match(tok):
+                nums_rem.append(tok)
+            elif (
+                score_raw is None
+                and _NON_NUMERIC_SCORE_RE.match(tok)
+                and (nature_idx is None or idx < nature_idx)
+            ):
+                score_raw = tok
+            elif course_nature is not None and gen_ed is None and not _NON_NUMERIC_SCORE_RE.match(tok):
+                gen_ed = tok
 
-        if non_nums_rem:
-            # Letter/Chinese score like "P", "优"
-            for t in non_nums_rem:
-                if _SCORE_RE.match(t) and score_raw is None:
-                    score_raw = t
-                elif course_nature is not None and gen_ed is None:
-                    gen_ed = t
+        if score_raw is not None:
+            # Non-numeric grade (e.g. P, C, 优) -> remaining numbers are [credit, hours, grade_point]
             if len(nums_rem) >= 1:
                 credit = float(nums_rem[0])
             if len(nums_rem) >= 2:
@@ -312,31 +370,37 @@ def _parse_text_state_machine(
                 grade_point = float(nums_rem[2])
         else:
             if len(nums_rem) >= 4:
-                # Distinguish [score, credit, hours, gp] vs [credit, hours, gp, ...]
-                v0, v1, v2, v3 = float(nums_rem[0]), float(nums_rem[1]), float(nums_rem[2]), float(nums_rem[3])
-                if v1 <= 15.0 and v0 >= 15.0:
-                    score_raw, score_num = nums_rem[0], v0
-                    credit, hours, grade_point = v1, v2, v3
-                elif v0 <= 15.0 and v1 >= 8.0 and v2 <= 100.0:
+                v0, v1, v2, v3 = (
+                    float(nums_rem[0]),
+                    float(nums_rem[1]),
+                    float(nums_rem[2]),
+                    float(nums_rem[3]),
+                )
+                # Distinguish [score, credit, hours, gp] vs [credit, hours, score, gp]
+                if v1 > 12.0 and v0 <= 12.0:
                     credit, hours = v0, v1
-                    if v2 > 5.0:
-                        score_raw, score_num = nums_rem[2], v2
-                        grade_point = v3
-                    else:
-                        score_raw, score_num = nums_rem[3], v3
-                        grade_point = v2
+                    score_raw, score_num = nums_rem[2], v2
+                    grade_point = v3
                 else:
                     score_raw, score_num = nums_rem[0], v0
                     credit, hours, grade_point = v1, v2, v3
             elif len(nums_rem) == 3:
                 v0, v1, v2 = float(nums_rem[0]), float(nums_rem[1]), float(nums_rem[2])
-                if v0 <= 15.0:
-                    credit, hours, grade_point = v0, v1, v2
-                else:
+                if not course_attr and not course_nature:
+                    # Page-break truncated row missing gp/attr/nature -> reject cleanly below
+                    credit = float(nums_rem[1])
+                elif v0 > 12.0 and v1 <= 12.0:
                     score_raw, score_num = nums_rem[0], v0
                     credit, hours = v1, v2
+                else:
+                    credit, hours, grade_point = v0, v1, v2
             elif len(nums_rem) == 2:
-                credit, hours = float(nums_rem[0]), float(nums_rem[1])
+                v0, v1 = float(nums_rem[0]), float(nums_rem[1])
+                if v0 > 12.0 and v1 <= 12.0:
+                    score_raw, score_num = nums_rem[0], v0
+                    credit = v1
+                else:
+                    credit, hours = v0, v1
             elif len(nums_rem) == 1:
                 credit = float(nums_rem[0])
 

@@ -64,10 +64,10 @@ items:
     grade: 2024
     module_code: 创新创业教育课
     module_name: 创新创业教育课
-    required_credit: 3.0
+    required_credit: 5.0
     source_doc_code: SE-2024-PLAN-v1
     source_page: 6
-    source_row_no: 1
-    evidence_text: "创新创业教育课：必修 2.0 学分，必修（非学位）1.0 学分（样例草稿）"
+    source_row_no: 7
+    evidence_text: "创新创业教育课：必修 2.0 学分，必修（非学位）1.0 学分，必选 2.0 学分（共 5.0 学分）"
     status: draft
     note: "样例草稿，待教务核对确认"

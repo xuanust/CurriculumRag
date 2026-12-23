@@ -1,0 +1,10 @@
+page_range: [13, 28]
+cmap_repair: true
+exclude_sections:
+  - 软件工程专业
+  - 软件工程专业核心课
+  - 软件工程专业矩阵图
+  - 软件工程专业支撑关系矩阵图
+  - 辅修
+exclude_row_markers:
+  - 软件工程卓越计划

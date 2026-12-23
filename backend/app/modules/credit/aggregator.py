@@ -25,7 +25,13 @@ MANDATORY_DISCLAIMER = (
 
 _FAIL_RAW_SET = {"F", "不及格", "未通过", "不通过", "不合格", "缺考", "取消", "作弊"}
 
+_NON_DEGREE_NAME_KWS = ("军事技能", "第二课堂", "生产劳动", "劳动教育")
+
 _NATURE_TO_MODULE = [
+    ("第二课堂", "非学位课程"),
+    ("生产劳动", "非学位课程"),
+    ("劳动教育", "非学位课程"),
+    ("军事技能", "非学位课程"),
     ("思政", "公共基础课"),
     ("军事", "公共基础课"),
     ("体育", "公共基础课"),
@@ -36,28 +42,59 @@ _NATURE_TO_MODULE = [
     ("专业平台", "专业平台课"),
     ("专业基础", "专业基础课"),
     ("专业核心", "专业核心课"),
+    ("个性/专业选修", "个性选修课"),
     ("个性选修", "个性选修课"),
     ("专业选修", "专业选修课"),
     ("创新创业", "创新创业教育课"),
 ]
 
-_PREFIX_TO_MODULE = [
-    ("720GS", "公共基础课"),
-    ("620GT", "公共基础课"),
-    ("510GY", "公共基础课"),
-    ("510GW", "公共基础课"),
-    ("210GX", "公共基础课"),
-    ("105GT", "公共基础课"),
-    ("910ZP", "专业基础课"),
-    ("570ZP", "专业基础课"),
-    ("800ZP", "专业平台课"),
-    ("800ZH", "专业核心课"),
-    ("800ZX", "专业选修课"),
-    ("101CL", "创新创业教育课"),
-    ("800CL", "创新创业教育课"),
-    ("800CS", "创新创业教育课"),
-    ("103CJ", "创新创业教育课"),
-]
+_CAT_PREFIX_RE = re.compile(r"^\d{3}([A-Z]{2})")
+
+_CAT_TO_MODULE = {
+    "GS": "公共基础课",
+    "GT": "公共基础课",
+    "GY": "公共基础课",
+    "GJ": "公共基础课",
+    "GX": "公共基础课",
+    "GL": "公共基础课",
+    "GQ": "非学位课程",
+    "TG": "通识教育课",
+    "TD": "通识教育课",
+    "TS": "通识教育课",
+    "TK": "通识教育课",
+    "TR": "通识教育课",
+    "TH": "通识教育课",
+    "TY": "通识教育课",
+    "ZP": "专业平台课",
+    "ZH": "专业核心课",
+    "ZX": "个性选修课",
+    "CL": "创新创业教育课",
+    "CS": "创新创业教育课",
+    "CJ": "创新创业教育课",
+}
+
+
+def _resolve_target_module(
+    raw_mod: str | None,
+    grade: int | None,
+    has_non_degree_baseline: bool,
+) -> str | None:
+    if not raw_mod:
+        return None
+    m = raw_mod
+    if m == "非学位课程" and not has_non_degree_baseline:
+        return "公共基础课"
+    if grade == 2020:
+        if m == "专业基础课":
+            return "专业平台课"
+        if m == "专业选修课":
+            return "个性选修课"
+    elif grade is not None and grade >= 2024:
+        if m == "专业平台课":
+            return "专业基础课"
+        if m == "个性选修课":
+            return "专业选修课"
+    return m
 
 
 def _is_row_passed(row: PasteTranscriptRow) -> bool:
@@ -74,23 +111,45 @@ def _is_row_passed(row: PasteTranscriptRow) -> bool:
     return True
 
 
-def _map_by_jw_nature(course_nature: str | None, course_attr: str | None) -> str | None:
+def _map_by_jw_nature(
+    course_nature: str | None,
+    course_attr: str | None,
+    *,
+    course_name: str = "",
+    grade: int | None = None,
+    has_non_degree_baseline: bool = False,
+) -> str | None:
+    if has_non_degree_baseline and any(kw in course_name for kw in _NON_DEGREE_NAME_KWS):
+        return "非学位课程"
     text = f"{course_nature or ''} {course_attr or ''}".strip()
     if not text:
         return None
     for kw, mod in _NATURE_TO_MODULE:
         if kw in text:
-            return mod
+            return _resolve_target_module(mod, grade, has_non_degree_baseline)
     return None
 
 
-def _map_by_prefix(course_code: str | None) -> str | None:
+def _map_by_prefix(
+    course_code: str | None,
+    *,
+    course_name: str = "",
+    grade: int | None = None,
+    has_non_degree_baseline: bool = False,
+) -> str | None:
     if not course_code:
         return None
     up = course_code.strip().upper()
-    for pfx, mod in _PREFIX_TO_MODULE:
-        if up.startswith(pfx):
-            return mod
+    if has_non_degree_baseline and (
+        any(kw in course_name for kw in _NON_DEGREE_NAME_KWS)
+        or re.match(r"^(?:\d{3}GQ|104GT0(?:01|20))", up)
+    ):
+        return "非学位课程"
+    m = _CAT_PREFIX_RE.match(up)
+    if m:
+        raw_mod = _CAT_TO_MODULE.get(m.group(1))
+        if raw_mod:
+            return _resolve_target_module(raw_mod, grade, has_non_degree_baseline)
     return None
 
 
@@ -129,6 +188,7 @@ class CreditAggregator:
         normalizer = CourseNormalizer(db=db, settings=self.settings)
 
         courses_by_code: dict[str, list[Course]] = {}
+        has_non_degree_baseline = False
         if grade is not None:
             for c in (
                 db.query(Course)
@@ -136,6 +196,17 @@ class CreditAggregator:
                 .all()
             ):
                 courses_by_code.setdefault(c.course_code.upper(), []).append(c)
+            has_non_degree_baseline = (
+                db.query(CurriculumBaseline)
+                .filter(
+                    CurriculumBaseline.major == major,
+                    CurriculumBaseline.grade == grade,
+                    CurriculumBaseline.module_code == "非学位课程",
+                    CurriculumBaseline.status != "deprecated",
+                )
+                .first()
+                is not None
+            )
 
         ts = now_iso()
         inserted: list[StudentTranscript] = []
@@ -176,9 +247,24 @@ class CreditAggregator:
                 match_status = "manual"
             else:
                 # L1: exact course_code in same (major, grade)
-                if ccode and ccode in courses_by_code:
+                if has_non_degree_baseline and (
+                    any(kw in cname for kw in _NON_DEGREE_NAME_KWS)
+                    or (ccode and re.match(r"^(?:\d{3}GQ|104GT0(?:01|20))", ccode))
+                ):
+                    module_code = "非学位课程"
+                    match_method = "code"
+                    match_score = 1.0
+                    match_status = "matched"
+                elif ccode and ccode in courses_by_code:
                     hits = courses_by_code[ccode]
-                    mods = list({h.module_code for h in hits if h.module_code})
+                    mods = list(
+                        {
+                            _resolve_target_module(h.module_code, grade, has_non_degree_baseline)
+                            for h in hits
+                            if h.module_code
+                        }
+                    )
+                    mods = [m for m in mods if m]
                     if len(mods) == 1:
                         module_code = mods[0]
                         norm_name = hits[0].course_name_std
@@ -187,7 +273,13 @@ class CreditAggregator:
                         match_status = "matched"
                     elif len(mods) > 1:
                         # Prefer jw course_nature to break tie
-                        jw_mod = _map_by_jw_nature(r.course_nature, r.course_attr)
+                        jw_mod = _map_by_jw_nature(
+                            r.course_nature,
+                            r.course_attr,
+                            course_name=cname,
+                            grade=grade,
+                            has_non_degree_baseline=has_non_degree_baseline,
+                        )
                         if jw_mod in mods:
                             module_code = jw_mod
                             match_method = "code"
@@ -200,7 +292,13 @@ class CreditAggregator:
 
                 # L2: jw course_nature + course_attr
                 if match_status == "unmatched":
-                    jw_mod = _map_by_jw_nature(r.course_nature, r.course_attr)
+                    jw_mod = _map_by_jw_nature(
+                        r.course_nature,
+                        r.course_attr,
+                        course_name=cname,
+                        grade=grade,
+                        has_non_degree_baseline=has_non_degree_baseline,
+                    )
                     if jw_mod:
                         module_code = jw_mod
                         match_method = "jw_nature"
@@ -209,7 +307,12 @@ class CreditAggregator:
 
                 # L3: course_code prefix rules
                 if match_status == "unmatched" and ccode:
-                    pfx_mod = _map_by_prefix(ccode)
+                    pfx_mod = _map_by_prefix(
+                        ccode,
+                        course_name=cname,
+                        grade=grade,
+                        has_non_degree_baseline=has_non_degree_baseline,
+                    )
                     if pfx_mod:
                         module_code = pfx_mod
                         match_method = "prefix"
@@ -561,15 +664,20 @@ class CreditAggregator:
             if (r.course_code_norm or r.course_code_raw)
         }
 
-        pool_courses = (
+        all_grade_courses = (
             db.query(Course)
             .filter(
                 Course.major == target_major,
                 Course.grade == grade,
-                Course.module_code == module_code,
             )
             .all()
         )
+        pool_courses = [
+            c
+            for c in all_grade_courses
+            if c.module_code == module_code
+            or _resolve_target_module(c.module_code, grade, False) == module_code
+        ]
         missing_courses = [
             {
                 "course_code": c.course_code,

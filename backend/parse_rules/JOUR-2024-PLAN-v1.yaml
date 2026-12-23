@@ -1,0 +1,4 @@
+page_range: [3, 13]
+cmap_repair: false
+exclude_sections:
+  - 辅修

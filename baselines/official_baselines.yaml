@@ -1,0 +1,907 @@
+# 正式毕业要求学分基线库（12 份培养方案 × 官方《1 基本信息及学分要求》与《4 课程体系及学分比例》汇总表，共 78 条，status=confirmed）
+items:
+  # =====================================================================
+  # 1. 软件工程 2020 版 (SE-2020-PLAN-v1): 学位 151.5 + 非学位 6.0
+  # =====================================================================
+  - major: 软件工程
+    grade: 2020
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+选修）
+    required_credit: 52.5
+    source_doc_code: SE-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 46.5 学分 + 选修 6 学分（共 52.5 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2020
+    module_code: 通识教育课
+    module_name: 通识教育课程（选修）
+    required_credit: 10.0
+    source_doc_code: SE-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 选修 10 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2020
+    module_code: 专业平台课
+    module_name: 专业类平台课程（必修）
+    required_credit: 38.5
+    source_doc_code: SE-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业类平台课程（必修）38.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2020
+    module_code: 专业核心课
+    module_name: 专业核心课程（软件工程专业选修）
+    required_credit: 28.5
+    source_doc_code: SE-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 5
+    evidence_text: "4 课程体系及学分比例：专业核心课程（软件工程专业选修）28.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2020
+    module_code: 个性选修课
+    module_name: 个性选修课程（软件工程专业选修）
+    required_credit: 16.0
+    source_doc_code: SE-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 6
+    evidence_text: "4 课程体系及学分比例：个性选修课程（软件工程专业选修）16 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2020
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+选修）
+    required_credit: 6.0
+    source_doc_code: SE-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 9
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 1 学分 + 选修 5 学分（共 6.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2020
+    module_code: 非学位课程
+    module_name: 非学位学分（军事技能训练/第二课堂/生产劳动）
+    required_credit: 6.0
+    source_doc_code: SE-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 1
+    evidence_text: "1.2 软件工程专业：学位学分最低要求151.5学分，非学位学分最低要求6学分（含军事技能训练2学分、第二课堂2学分、生产劳动2学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 2. 软件工程 2024 版 (SE-2024-PLAN-v1): 总计 165.0
+  # =====================================================================
+  - major: 软件工程
+    grade: 2024
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+必修非学位）
+    required_credit: 38.0
+    source_doc_code: SE-2024-PLAN-v1
+    source_page: 5
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 30.0 学分 + 必修（非学位）8.0 学分（共 38.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2024
+    module_code: 通识教育课
+    module_name: 通识教育课程（必选）
+    required_credit: 10.0
+    source_doc_code: SE-2024-PLAN-v1
+    source_page: 5
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 必选 10.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2024
+    module_code: 专业基础课
+    module_name: 专业基础课（必修）
+    required_credit: 54.5
+    source_doc_code: SE-2024-PLAN-v1
+    source_page: 5
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业基础课（必修）54.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2024
+    module_code: 专业核心课
+    module_name: 专业核心课程（必修）
+    required_credit: 42.5
+    source_doc_code: SE-2024-PLAN-v1
+    source_page: 5
+    source_row_no: 5
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业核心课程（必修）42.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2024
+    module_code: 专业选修课
+    module_name: 专业选修课组（必选）
+    required_credit: 15.0
+    source_doc_code: SE-2024-PLAN-v1
+    source_page: 5
+    source_row_no: 6
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业选修课组（必选）15.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 软件工程
+    grade: 2024
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+非学位+必选）
+    required_credit: 5.0
+    source_doc_code: SE-2024-PLAN-v1
+    source_page: 6
+    source_row_no: 7
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 2.0 + 必修（非学位）1.0 + 必选 2.0（共 5.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 3. 网络空间安全 2020 版 (CYBER-2020-PLAN-v1): 学位 151.5 + 非学位 6.0
+  # =====================================================================
+  - major: 网络空间安全
+    grade: 2020
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+选修）
+    required_credit: 52.5
+    source_doc_code: CYBER-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 46.5 学分 + 选修 6 学分（共 52.5 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2020
+    module_code: 通识教育课
+    module_name: 通识教育课程（选修）
+    required_credit: 10.0
+    source_doc_code: CYBER-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 选修 10 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2020
+    module_code: 专业平台课
+    module_name: 专业类平台课程（必修）
+    required_credit: 38.5
+    source_doc_code: CYBER-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业类平台课程（必修）38.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2020
+    module_code: 专业核心课
+    module_name: 专业核心课程（网络空间安全专业选修）
+    required_credit: 29.0
+    source_doc_code: CYBER-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 7
+    evidence_text: "4 课程体系及学分比例：专业核心课程（网络空间安全专业选修）29 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2020
+    module_code: 个性选修课
+    module_name: 个性选修课程（网络空间安全专业选修）
+    required_credit: 15.5
+    source_doc_code: CYBER-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 8
+    evidence_text: "4 课程体系及学分比例：个性选修课程（网络空间安全专业选修）15.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2020
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+选修）
+    required_credit: 6.0
+    source_doc_code: CYBER-2020-PLAN-v1
+    source_page: 18
+    source_row_no: 9
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 1 学分 + 选修 5 学分（共 6.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2020
+    module_code: 非学位课程
+    module_name: 非学位学分（军事技能训练/第二课堂/生产劳动）
+    required_credit: 6.0
+    source_doc_code: CYBER-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 2
+    evidence_text: "1.3 网络空间安全专业：学位学分最低要求151.5学分，非学位学分最低要求6学分（含军事技能训练2学分、第二课堂2学分、生产劳动2学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 4. 网络空间安全 2024 版 (CYBER-2024-PLAN-v1): 总计 162.0
+  # =====================================================================
+  - major: 网络空间安全
+    grade: 2024
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+必修非学位）
+    required_credit: 38.0
+    source_doc_code: CYBER-2024-PLAN-v1
+    source_page: 20
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 30.0 学分 + 必修（非学位）8.0 学分（共 38.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2024
+    module_code: 通识教育课
+    module_name: 通识教育课程（必选）
+    required_credit: 10.0
+    source_doc_code: CYBER-2024-PLAN-v1
+    source_page: 20
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 必选 10.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2024
+    module_code: 专业基础课
+    module_name: 专业基础课（必修）
+    required_credit: 50.0
+    source_doc_code: CYBER-2024-PLAN-v1
+    source_page: 20
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业基础课（必修）50.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2024
+    module_code: 专业核心课
+    module_name: 专业核心课程（必修）
+    required_credit: 44.0
+    source_doc_code: CYBER-2024-PLAN-v1
+    source_page: 20
+    source_row_no: 5
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业核心课程（必修）44.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2024
+    module_code: 专业选修课
+    module_name: 专业选修课组（必选）
+    required_credit: 15.0
+    source_doc_code: CYBER-2024-PLAN-v1
+    source_page: 20
+    source_row_no: 6
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业选修课组（必选）15.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 网络空间安全
+    grade: 2024
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+非学位+必选）
+    required_credit: 5.0
+    source_doc_code: CYBER-2024-PLAN-v1
+    source_page: 20
+    source_row_no: 7
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 2.0 + 必修（非学位）1.0 + 必选 2.0（共 5.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 5. 新闻学 2020 版 (JOUR-2020-PLAN-v1): 学位 150.0 + 非学位 6.0
+  # =====================================================================
+  - major: 新闻学
+    grade: 2020
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+选修）
+    required_credit: 37.0
+    source_doc_code: JOUR-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 1
+    evidence_text: "4.1 新闻学专业：公共基础课程 必修 31 学分 + 选修 6 学分（共 37.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2020
+    module_code: 通识教育课
+    module_name: 通识教育课程（选修）
+    required_credit: 10.0
+    source_doc_code: JOUR-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 3
+    evidence_text: "4.1 新闻学专业：通识教育课程 选修 10 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2020
+    module_code: 专业平台课
+    module_name: 专业类平台课程（必修）
+    required_credit: 15.0
+    source_doc_code: JOUR-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 4
+    evidence_text: "4.1 新闻学专业：专业类平台课程（必修）15 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2020
+    module_code: 专业核心课
+    module_name: 专业核心课程（选修）
+    required_credit: 59.0
+    source_doc_code: JOUR-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 5
+    evidence_text: "4.1 新闻学专业：专业核心课程（选修）59 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2020
+    module_code: 个性选修课
+    module_name: 个性选修课程（选修）
+    required_credit: 25.0
+    source_doc_code: JOUR-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 6
+    evidence_text: "4.1 新闻学专业：个性选修课程（选修）25 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2020
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+选修）
+    required_credit: 4.0
+    source_doc_code: JOUR-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 7
+    evidence_text: "4.1 新闻学专业：创新创业教育课 必修 1 学分 + 选修 3 学分（共 4.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2020
+    module_code: 非学位课程
+    module_name: 非学位学分（军事技能训练/第二课堂/生产劳动）
+    required_credit: 6.0
+    source_doc_code: JOUR-2020-PLAN-v1
+    source_page: 11
+    source_row_no: 1
+    evidence_text: "1.2 新闻学专业：学位学分最低要求150学分，非学位学分最低要求6学分（含军事技能训练2学分、第二课堂2学分、生产劳动2学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 6. 新闻学 2024 版 (JOUR-2024-PLAN-v1): 总计 156.0
+  # =====================================================================
+  - major: 新闻学
+    grade: 2024
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+必修非学位）
+    required_credit: 40.5
+    source_doc_code: JOUR-2024-PLAN-v1
+    source_page: 4
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 32.5 学分 + 必修（非学位）8.0 学分（共 40.5 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2024
+    module_code: 通识教育课
+    module_name: 通识教育课程（必选）
+    required_credit: 10.0
+    source_doc_code: JOUR-2024-PLAN-v1
+    source_page: 4
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 必选 10.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2024
+    module_code: 专业基础课
+    module_name: 专业基础课（必修）
+    required_credit: 19.0
+    source_doc_code: JOUR-2024-PLAN-v1
+    source_page: 4
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业基础课（必修）19.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2024
+    module_code: 专业核心课
+    module_name: 专业核心课程（必修）
+    required_credit: 65.0
+    source_doc_code: JOUR-2024-PLAN-v1
+    source_page: 4
+    source_row_no: 5
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业核心课程（必修）65.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2024
+    module_code: 专业选修课
+    module_name: 专业选修课组（必选）
+    required_credit: 16.5
+    source_doc_code: JOUR-2024-PLAN-v1
+    source_page: 4
+    source_row_no: 6
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业选修课组（必选）16.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 新闻学
+    grade: 2024
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+非学位+必选）
+    required_credit: 5.0
+    source_doc_code: JOUR-2024-PLAN-v1
+    source_page: 4
+    source_row_no: 7
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 2.0 + 必修（非学位）1.0 + 必选 2.0（共 5.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 7. 广播电视学 2020 版 (RTV-2020-PLAN-v1): 学位 150.0 + 非学位 6.0
+  # =====================================================================
+  - major: 广播电视学
+    grade: 2020
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+选修）
+    required_credit: 37.0
+    source_doc_code: RTV-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 1
+    evidence_text: "4.2 广播电视学专业：公共基础课程 必修 31 学分 + 选修 6 学分（共 37.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2020
+    module_code: 通识教育课
+    module_name: 通识教育课程（选修）
+    required_credit: 10.0
+    source_doc_code: RTV-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 3
+    evidence_text: "4.2 广播电视学专业：通识教育课程 选修 10 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2020
+    module_code: 专业平台课
+    module_name: 专业类平台课程（必修）
+    required_credit: 15.0
+    source_doc_code: RTV-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 4
+    evidence_text: "4.2 广播电视学专业：专业类平台课程（必修）15 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2020
+    module_code: 专业核心课
+    module_name: 专业核心课程（选修）
+    required_credit: 59.0
+    source_doc_code: RTV-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 5
+    evidence_text: "4.2 广播电视学专业：专业核心课程（选修）59 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2020
+    module_code: 个性选修课
+    module_name: 个性选修课程（选修）
+    required_credit: 25.0
+    source_doc_code: RTV-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 6
+    evidence_text: "4.2 广播电视学专业：个性选修课程（选修）25 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2020
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+选修）
+    required_credit: 4.0
+    source_doc_code: RTV-2020-PLAN-v1
+    source_page: 12
+    source_row_no: 7
+    evidence_text: "4.2 广播电视学专业：创新创业教育课 必修 1 学分 + 选修 3 学分（共 4.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2020
+    module_code: 非学位课程
+    module_name: 非学位学分（军事技能训练/第二课堂/生产劳动）
+    required_credit: 6.0
+    source_doc_code: RTV-2020-PLAN-v1
+    source_page: 11
+    source_row_no: 2
+    evidence_text: "1.3 广播电视学专业：学位学分最低要求150学分，非学位学分最低要求6学分（含军事技能训练2学分、第二课堂2学分、生产劳动2学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 8. 广播电视学 2024 版 (RTV-2024-PLAN-v1): 总计 156.0
+  # =====================================================================
+  - major: 广播电视学
+    grade: 2024
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+必修非学位）
+    required_credit: 40.5
+    source_doc_code: RTV-2024-PLAN-v1
+    source_page: 16
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 32.5 学分 + 必修（非学位）8.0 学分（共 40.5 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2024
+    module_code: 通识教育课
+    module_name: 通识教育课程（必选）
+    required_credit: 10.0
+    source_doc_code: RTV-2024-PLAN-v1
+    source_page: 16
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 必选 10.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2024
+    module_code: 专业基础课
+    module_name: 专业基础课（必修）
+    required_credit: 22.0
+    source_doc_code: RTV-2024-PLAN-v1
+    source_page: 16
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业基础课（必修）22.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2024
+    module_code: 专业核心课
+    module_name: 专业核心课程（必修）
+    required_credit: 63.5
+    source_doc_code: RTV-2024-PLAN-v1
+    source_page: 16
+    source_row_no: 5
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业核心课程（必修）63.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2024
+    module_code: 专业选修课
+    module_name: 专业选修课组（必选）
+    required_credit: 15.0
+    source_doc_code: RTV-2024-PLAN-v1
+    source_page: 16
+    source_row_no: 6
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业选修课组（必选）15.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广播电视学
+    grade: 2024
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+非学位+必选）
+    required_credit: 5.0
+    source_doc_code: RTV-2024-PLAN-v1
+    source_page: 16
+    source_row_no: 7
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 2.0 + 必修（非学位）1.0 + 必选 2.0（共 5.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 9. 广告学 2020 版 (ADV-2020-PLAN-v1): 学位 150.0 + 非学位 6.0
+  # =====================================================================
+  - major: 广告学
+    grade: 2020
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+选修）
+    required_credit: 37.0
+    source_doc_code: ADV-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 1
+    evidence_text: "4.3 广告学专业：公共基础课程 必修 31 学分 + 选修 6 学分（共 37.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2020
+    module_code: 通识教育课
+    module_name: 通识教育课程（选修）
+    required_credit: 10.0
+    source_doc_code: ADV-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 3
+    evidence_text: "4.3 广告学专业：通识教育课程 选修 10 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2020
+    module_code: 专业平台课
+    module_name: 专业类平台课程（必修）
+    required_credit: 15.0
+    source_doc_code: ADV-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 4
+    evidence_text: "4.3 广告学专业：专业类平台课程（必修）15 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2020
+    module_code: 专业核心课
+    module_name: 专业核心课程（选修）
+    required_credit: 62.0
+    source_doc_code: ADV-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 5
+    evidence_text: "4.3 广告学专业：专业核心课程（选修）62 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2020
+    module_code: 个性选修课
+    module_name: 个性选修课程（选修）
+    required_credit: 22.0
+    source_doc_code: ADV-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 6
+    evidence_text: "4.3 广告学专业：个性选修课程（选修）22 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2020
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+选修）
+    required_credit: 4.0
+    source_doc_code: ADV-2020-PLAN-v1
+    source_page: 13
+    source_row_no: 7
+    evidence_text: "4.3 广告学专业：创新创业教育课 必修 1 学分 + 选修 3 学分（共 4.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2020
+    module_code: 非学位课程
+    module_name: 非学位学分（军事技能训练/第二课堂/生产劳动）
+    required_credit: 6.0
+    source_doc_code: ADV-2020-PLAN-v1
+    source_page: 11
+    source_row_no: 3
+    evidence_text: "1.4 广告学专业：学位学分最低要求150学分，非学位学分最低要求6学分（含军事技能训练2学分、第二课堂2学分、生产劳动2学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 10. 广告学 2024 版 (ADV-2024-PLAN-v1): 总计 156.0
+  # =====================================================================
+  - major: 广告学
+    grade: 2024
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+必修非学位）
+    required_credit: 40.5
+    source_doc_code: ADV-2024-PLAN-v1
+    source_page: 28
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 32.5 学分 + 必修（非学位）8.0 学分（共 40.5 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2024
+    module_code: 通识教育课
+    module_name: 通识教育课程（必选）
+    required_credit: 10.0
+    source_doc_code: ADV-2024-PLAN-v1
+    source_page: 28
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 必选 10.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2024
+    module_code: 专业基础课
+    module_name: 专业基础课（必修）
+    required_credit: 20.5
+    source_doc_code: ADV-2024-PLAN-v1
+    source_page: 28
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业基础课（必修）20.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2024
+    module_code: 专业核心课
+    module_name: 专业核心课程（必修）
+    required_credit: 66.0
+    source_doc_code: ADV-2024-PLAN-v1
+    source_page: 28
+    source_row_no: 5
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业核心课程（必修）66.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2024
+    module_code: 专业选修课
+    module_name: 专业选修课组（必选）
+    required_credit: 14.0
+    source_doc_code: ADV-2024-PLAN-v1
+    source_page: 28
+    source_row_no: 6
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业选修课组（必选）14.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 广告学
+    grade: 2024
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+非学位+必选）
+    required_credit: 5.0
+    source_doc_code: ADV-2024-PLAN-v1
+    source_page: 28
+    source_row_no: 7
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 2.0 + 必修（非学位）1.0 + 必选 2.0（共 5.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 11. 播音与主持艺术 2020 版 (BC-2020-PLAN-v1): 学位 150.0 + 非学位 6.0
+  # =====================================================================
+  - major: 播音与主持艺术
+    grade: 2020
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+选修）
+    required_credit: 39.0
+    source_doc_code: BC-2020-PLAN-v1
+    source_page: 26
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 30.5 学分 + 选修 8.5 学分（共 39.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2020
+    module_code: 通识教育课
+    module_name: 通识教育课程（选修）
+    required_credit: 10.0
+    source_doc_code: BC-2020-PLAN-v1
+    source_page: 26
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 选修 10 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2020
+    module_code: 专业平台课
+    module_name: 专业类平台课程（必修）
+    required_credit: 12.0
+    source_doc_code: BC-2020-PLAN-v1
+    source_page: 27
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：专业类平台课程（必修）12 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2020
+    module_code: 专业核心课
+    module_name: 专业核心课程（必修）
+    required_credit: 62.0
+    source_doc_code: BC-2020-PLAN-v1
+    source_page: 27
+    source_row_no: 2
+    evidence_text: "4 课程体系及学分比例：专业核心课程（必修）62 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2020
+    module_code: 个性选修课
+    module_name: 个性选修课程（选修）
+    required_credit: 23.0
+    source_doc_code: BC-2020-PLAN-v1
+    source_page: 27
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：个性选修课程（选修）23 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2020
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+选修）
+    required_credit: 4.0
+    source_doc_code: BC-2020-PLAN-v1
+    source_page: 27
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 1 学分 + 选修 3 学分（共 4.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2020
+    module_code: 非学位课程
+    module_name: 非学位学分（军事技能训练/第二课堂/生产劳动）
+    required_credit: 6.0
+    source_doc_code: BC-2020-PLAN-v1
+    source_page: 26
+    source_row_no: 1
+    evidence_text: "1.2 本科专业：学位学分最低要求150学分，非学位学分最低要求6学分（含军事技能训练2学分、第二课堂2学分、生产劳动2学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+
+  # =====================================================================
+  # 12. 播音与主持艺术 2024 版 (BC-2024-PLAN-v1): 总计 156.0
+  # =====================================================================
+  - major: 播音与主持艺术
+    grade: 2024
+    module_code: 公共基础课
+    module_name: 公共基础课程（必修+必修非学位）
+    required_credit: 40.5
+    source_doc_code: BC-2024-PLAN-v1
+    source_page: 40
+    source_row_no: 1
+    evidence_text: "4 课程体系及学分比例：公共基础课程 必修 32.5 学分 + 必修（非学位）8.0 学分（共 40.5 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2024
+    module_code: 通识教育课
+    module_name: 通识教育课程（必选）
+    required_credit: 10.0
+    source_doc_code: BC-2024-PLAN-v1
+    source_page: 40
+    source_row_no: 3
+    evidence_text: "4 课程体系及学分比例：通识教育课程 必选 10.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2024
+    module_code: 专业基础课
+    module_name: 专业基础课（必修）
+    required_credit: 17.0
+    source_doc_code: BC-2024-PLAN-v1
+    source_page: 40
+    source_row_no: 4
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业基础课（必修）17.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2024
+    module_code: 专业核心课
+    module_name: 专业核心课程（必修）
+    required_credit: 70.0
+    source_doc_code: BC-2024-PLAN-v1
+    source_page: 40
+    source_row_no: 5
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业核心课程（必修）70.0 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2024
+    module_code: 专业选修课
+    module_name: 专业选修课组（必选）
+    required_credit: 13.5
+    source_doc_code: BC-2024-PLAN-v1
+    source_page: 40
+    source_row_no: 6
+    evidence_text: "4 课程体系及学分比例：专业教育课程-专业选修课组（必选）13.5 学分"
+    status: confirmed
+    confirmed_by: pdf_official_table
+  - major: 播音与主持艺术
+    grade: 2024
+    module_code: 创新创业教育课
+    module_name: 创新创业教育课（必修+非学位+必选）
+    required_credit: 5.0
+    source_doc_code: BC-2024-PLAN-v1
+    source_page: 40
+    source_row_no: 7
+    evidence_text: "4 课程体系及学分比例：创新创业教育课 必修 2.0 + 必修（非学位）1.0 + 必选 2.0（共 5.0 学分）"
+    status: confirmed
+    confirmed_by: pdf_official_table

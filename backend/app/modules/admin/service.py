@@ -43,11 +43,9 @@ _STD_FILENAME_RE = re.compile(
 _LEGACY_FILENAME_RE = re.compile(
     r"^(?P<major>[A-Za-z]+)-(?P<dtype>[A-Za-z]+)-(?P<grade>20\d{2})"
 )
-_MAJOR_CODE_MAP = {
-    "SE": "软件工程",
-    "CS": "计算机科学与技术",
-    "CYBER": "网络空间安全",
-}
+from app.modules.parser.college_splitter import MAJOR_CODE_MAP
+
+_MAJOR_CODE_MAP = {code: major for major, code in MAJOR_CODE_MAP.items()}
 
 
 @dataclass

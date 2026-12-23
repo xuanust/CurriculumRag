@@ -5,8 +5,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes_admin import admin_router, public_docs_router
 from app.api.routes_chat import router as chat_router
@@ -49,12 +50,29 @@ def create_app() -> FastAPI:
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
-        @app.get("/{full_path:path}", include_in_schema=False)
-        def spa_fallback(full_path: str) -> FileResponse:
-            candidate = dist_dir / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(dist_dir / "index.html")
+        dist_root = dist_dir.resolve()
+
+        @app.exception_handler(404)
+        async def spa_fallback_404(request: Request, exc: StarletteHTTPException) -> Response:
+            req_path = request.url.path
+            if req_path == "/api" or req_path.startswith("/api/"):
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "error": {
+                            "code": "ENDPOINT_NOT_FOUND",
+                            "message": f"接口 {req_path} 不存在",
+                        }
+                    },
+                )
+            if request.method in ("GET", "HEAD"):
+                rel = req_path.lstrip("/")
+                if rel:
+                    candidate = (dist_root / rel).resolve()
+                    if candidate.is_relative_to(dist_root) and candidate.is_file():
+                        return FileResponse(candidate)
+                return FileResponse(dist_root / "index.html")
+            return JSONResponse(status_code=404, content={"detail": str(exc.detail)})
 
     return app
 

@@ -6,7 +6,7 @@ import json
 
 from app.api.deps import get_registry
 from app.core.config import now_iso
-from app.db.models import EvalCase
+from app.db.models import Chunk, EvalCase
 from app.db.session import get_session_factory
 from tests.conftest import (
     FakeEmbedProvider,
@@ -262,3 +262,56 @@ def test_eval_run_and_report_sanitized(client, db_session):
     rep = client.get(f"/api/eval/report/{run_id}", headers=headers)
     assert rep.status_code == 200
     assert rep.json()["overall"]["refusal_accuracy"] == 1.0
+
+    # Helper GET /api/eval/runs
+    runs_resp = client.get("/api/eval/runs", headers=headers)
+    assert runs_resp.status_code == 200
+    runs_body = runs_resp.json()
+    assert runs_body["eval_cases_count"] == 1
+    assert len(runs_body["items"]) == 1
+    assert runs_body["items"][0]["run_code"] == "smoke-eval-1"
+
+
+def test_read_only_helper_endpoints_for_frontend(client, db_session, tmp_path):
+    _, d24 = seed_minimal_plans(db_session)
+    # Point d24 file_path to a fake PDF bytes file in tmp_path
+    pdf_file = tmp_path / "SE-2024-PLAN-v1.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4\n%fake\n")
+    d24.file_path = str(pdf_file)
+    db_session.commit()
+
+    headers = {"Authorization": "Bearer test-admin-secret-token"}
+
+    # 1. GET /api/documents/{doc_code}/file
+    f_resp = client.get("/api/documents/SE-2024-PLAN-v1/file")
+    assert f_resp.status_code == 200
+    assert f_resp.headers["content-type"].startswith("application/pdf")
+    assert f_resp.content.startswith(b"%PDF")
+    assert client.get("/api/documents/NON-EXISTENT/file").status_code == 404
+
+    # 2. GET /api/chunks/{chunk_id}/context
+    ch = db_session.query(Chunk).filter(Chunk.document_id == d24.id).first()
+    assert ch is not None
+    c_resp = client.get(f"/api/chunks/{ch.id}/context")
+    assert c_resp.status_code == 200
+    c_data = c_resp.json()
+    assert c_data["chunk"]["chunk_id"] == ch.id
+    assert c_data["block"]["block_id"] == ch.block_id
+    assert c_data["has_pdf"] is True
+    assert client.get("/api/chunks/999999/context").status_code == 404
+
+    # 3. Enriched GET /api/admin/documents/{id}
+    d_resp = client.get(f"/api/admin/documents/{d24.id}?view=full", headers=headers)
+    assert d_resp.status_code == 200
+    d_data = d_resp.json()
+    assert d_data["major"] == "软件工程"
+    assert d_data["grade"] == 2024
+    assert d_data["has_pdf"] is True
+    assert "issues_list" in d_data["items"][0]
+
+    # 4. GET /api/admin/index/status
+    idx_resp = client.get("/api/admin/index/status", headers=headers)
+    assert idx_resp.status_code == 200
+    idx_data = idx_resp.json()
+    assert idx_data["chunks_total"] > 0
+    assert len(idx_data["partitions"]) >= 1

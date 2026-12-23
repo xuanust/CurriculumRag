@@ -6,6 +6,7 @@ from pathlib import Path
 from app.core.config import REPO_ROOT
 from app.modules.chunker.chunker import Chunker
 from app.modules.parser.cmap_repair import repair_text_fallback
+from app.modules.parser.college_splitter import discover_plans_in_docs
 from app.modules.parser.parser import Parser, extract_courses_from_blocks
 
 
@@ -55,3 +56,38 @@ def test_real_2020_and_2024_pdfs_parse_and_chunk():
         strategy="fixed_length",
     )
     assert all(c.chunk_type == "prose" for c in fixed_chunks)
+
+
+def test_universal_cff_cmap_repair_and_college_splitter():
+    docs_dir = REPO_ROOT / "docs"
+    specs = discover_plans_in_docs(docs_dir, write_missing_rules=False)
+    codes = {s["doc_code"] for s in specs}
+    assert len(specs) == 12
+    for expected in (
+        "SE-2020-PLAN-v1",
+        "SE-2024-PLAN-v1",
+        "CYBER-2020-PLAN-v1",
+        "CYBER-2024-PLAN-v1",
+        "JOUR-2020-PLAN-v1",
+        "RTV-2020-PLAN-v1",
+        "ADV-2020-PLAN-v1",
+        "BC-2020-PLAN-v1",
+        "JOUR-2024-PLAN-v1",
+        "RTV-2024-PLAN-v1",
+        "ADV-2024-PLAN-v1",
+        "BC-2024-PLAN-v1",
+    ):
+        assert expected in codes
+
+    # Verify CFF-hash repair decodes BC-2020-PLAN-v1 (different FzBookMaker1 font layout) cleanly
+    p_jc20 = docs_dir / "新闻与传播学院2020版本科专业培养方案.pdf"
+    res_bc = Parser().parse_document(p_jc20, "BC-2020-PLAN-v1")
+    courses_bc, conflicts_bc = extract_courses_from_blocks(
+        res_bc.blocks, "播音与主持艺术", 2020
+    )
+    assert len(conflicts_bc) == 0
+    by_code = {c["course_code"]: c for c in courses_bc}
+    assert "720GS001" in by_code
+    assert by_code["720GS001"]["credit"] == 3.0
+    assert "634ZH001" in by_code
+    assert by_code["634ZH001"]["course_name_std"] == "播音学概论"
