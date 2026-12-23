@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -99,9 +100,37 @@ class ChatPipeline:
         req: ChatQueryRequest,
         *,
         user_id: int | None = None,
+        eval_overrides: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
         t0 = time.perf_counter()
         trace_id = uuid.uuid4().hex[:12]
+        ov = eval_overrides or {}
+        retrieval_mode = str(ov.get("retrieval_mode") or "hybrid")
+        use_rerank = bool(ov.get("use_rerank", True))
+        chunking_strategy = str(ov.get("chunking_strategy") or "row_structured")
+        fixed_store = ov.get("fixed_index_store") if chunking_strategy == "fixed_length" else None
+        version_filter_enabled = bool(ov.get("version_filter_enabled", True))
+        verifier_enabled = bool(ov.get("verifier_enabled", True))
+        rewrite_enabled = bool(ov.get("rewrite_enabled", True))
+        expand_parent = chunking_strategy != "fixed_length"
+        allow_text_entity_match = chunking_strategy == "fixed_length"
+        first_token_ms: int | None = None
+
+        def _cand_trace(c: Any) -> dict[str, Any]:
+            return {
+                "chunk_id": c.chunk_id,
+                "doc_code": c.doc_code,
+                "major": c.major,
+                "grade": c.grade,
+                "page_no": c.page_no,
+                "row_no": c.row_no,
+                "chunk_type": c.chunk_type,
+                "text": (c.text or "")[:400],
+                "dense_score": round(float(c.dense_score), 4),
+                "bm25_raw_score": round(float(c.bm25_raw_score), 4),
+                "rrf_score": round(float(c.rrf_score), 4),
+                "rerank_score": round(float(c.rerank_score), 4) if c.rerank_score is not None else None,
+            }
 
         # 1. Resolve or auto-create session
         sess = (
@@ -144,6 +173,7 @@ class ChatPipeline:
             major=major,
             grade=version_ref.grade,
             normalizer=normalizer,
+            rewrite_enabled=rewrite_enabled,
         )
         degraded: list[str] = list(intent.degraded)
 
@@ -198,9 +228,17 @@ class ChatPipeline:
             return
 
         # 4. Cross-version compare mode
-        if version_ref.is_compare and len(version_ref.compare_grades) >= 2:
+        if version_filter_enabled and version_ref.is_compare and len(version_ref.compare_grades) >= 2:
             async for ev in self._run_compare_mode(
-                db, sess, req, intent, version_ref, normalizer, trace_id, t0
+                db,
+                sess,
+                req,
+                intent,
+                version_ref,
+                normalizer,
+                trace_id,
+                t0,
+                eval_overrides=eval_overrides,
             ):
                 yield ev
             return
@@ -210,6 +248,7 @@ class ChatPipeline:
 
         # 5. Credit intent shortcut if student_hash is provided
         credit_text = ""
+        credit_summary_compact = ""
         expected_credit_nums: list[float] | None = None
         if intent.intent == "credit" and req.options.student_hash:
             effective_hash = (
@@ -224,25 +263,58 @@ class ChatPipeline:
                 else summary_obj
             )
             credit_text = json.dumps(summary, ensure_ascii=False)
-            expected_credit_nums = [float(summary["total_earned"])]
-            for m in summary.get("modules", []):
-                expected_credit_nums.append(float(m["earned_credit"]))
-                if m.get("required_credit") is not None:
-                    expected_credit_nums.append(float(m["required_credit"]))
-                if m.get("gap") is not None:
-                    expected_credit_nums.append(float(m["gap"]))
+            compact_blob = {
+                "total_earned": summary.get("total_earned"),
+                "modules": [
+                    {
+                        k: m.get(k)
+                        for k in (
+                            "module_code",
+                            "module_name",
+                            "earned_credit",
+                            "required_credit",
+                            "gap",
+                            "baseline_status",
+                        )
+                    }
+                    for m in summary.get("modules", [])
+                ],
+                "warnings": summary.get("warnings"),
+                "reconciliation": summary.get("reconciliation"),
+            }
+            credit_summary_compact = json.dumps(compact_blob, ensure_ascii=False)
+            expected_credit_nums = []
+            def _collect_nums(obj: Any) -> None:
+                if isinstance(obj, bool):
+                    return
+                if isinstance(obj, (int, float)):
+                    expected_credit_nums.append(float(obj))
+                elif isinstance(obj, dict):
+                    for v in obj.values():
+                        _collect_nums(v)
+                elif isinstance(obj, list):
+                    for item in obj:
+                        _collect_nums(item)
+            _collect_nums(summary)
 
         # 6. Hybrid retrieval + Rerank
-        entity_codes = [e.course_code for e in intent.entities if e.course_code]
+        entity_codes = (
+            [e.course_code for e in intent.entities if e.course_code]
+            if version_filter_enabled
+            else []
+        )
+        retrieve_grade = grade if version_filter_enabled else None
         try:
             ret_res = await self.retriever.retrieve(
                 db,
                 intent.rewritten,
                 major=major,
-                grade=grade,
+                grade=retrieve_grade,
                 include_unanswerable=version_ref.include_unanswerable,
+                retrieval_mode=retrieval_mode,
                 top_k=req.options.top_k,
                 entity_codes=entity_codes,
+                index_manager_override=fixed_store,
             )
         except RetrieveUnavailableError as exc:
             latency = int((time.perf_counter() - t0) * 1000)
@@ -292,15 +364,29 @@ class ChatPipeline:
             return
 
         degraded.extend(ret_res.degraded)
-        rr_res = await self.reranker.rerank(
-            intent.rewritten, ret_res.candidates, top_n=self.settings.rerank_top_n
-        )
-        degraded.extend(rr_res.degraded)
-        final_candidates = rr_res.candidates
+        pre_rerank_cands = list(ret_res.candidates)
+        if use_rerank:
+            rr_res = await self.reranker.rerank(
+                intent.rewritten,
+                ret_res.candidates,
+                top_n=self.settings.rerank_top_n,
+                required_course_codes=entity_codes,
+            )
+            degraded.extend(rr_res.degraded)
+            final_candidates = rr_res.candidates
+            used_rerank_flag = rr_res.used_rerank
+        else:
+            final_candidates = ret_res.candidates[: self.settings.rerank_top_n]
+            used_rerank_flag = False
 
         # 7. Gate 1b post-rerank check
         g1b = self.gatekeeper.gate1b(
-            final_candidates, intent, version_ref, used_rerank=rr_res.used_rerank
+            final_candidates,
+            intent,
+            version_ref,
+            used_rerank=used_rerank_flag,
+            allow_text_entity_match=allow_text_entity_match,
+            has_credit_result=bool(credit_text),
         )
         if not g1b.allowed:
             latency = int((time.perf_counter() - t0) * 1000)
@@ -348,14 +434,27 @@ class ChatPipeline:
                     "searched_scope": g1b.searched_scope,
                 },
             )
+            if eval_overrides is not None:
+                yield _sse(
+                    "eval_trace",
+                    {
+                        "rewritten_query": intent.rewritten,
+                        "rewrite_applied": intent.rewrite_applied,
+                        "pre_rerank_chunks": [_cand_trace(c) for c in pre_rerank_cands],
+                        "final_chunks": [_cand_trace(c) for c in final_candidates],
+                        "context_text": "",
+                    },
+                )
             yield _sse(
                 "done",
-                {"message_id": msg.id, "status": "refused", "latency_ms": latency},
+                {"message_id": msg.id, "status": "refused", "latency_ms": latency, "first_token_ms": None},
             )
             return
 
         # 8. Build context and emit meta event
-        built_ctx = self.context_builder.build(db, final_candidates)
+        built_ctx = self.context_builder.build(
+            db, final_candidates, expand_parent=expand_parent
+        )
         meta_payload: dict[str, Any] = {
             "session_key": sess.session_key,
             "intent": intent.intent,
@@ -363,7 +462,7 @@ class ChatPipeline:
             "grade": grade,
             "rewrite_applied": intent.rewrite_applied,
             "retrieve_mode": (
-                f"{ret_res.mode}+rerank" if rr_res.used_rerank else ret_res.mode
+                f"{ret_res.mode}+rerank" if used_rerank_flag else ret_res.mode
             ),
             "candidate_count": len(final_candidates),
             "trace_id": trace_id,
@@ -410,6 +509,8 @@ class ChatPipeline:
                 credit_result_text=credit_text,
                 usage_out=usage_out,
             ):
+                if first_token_ms is None:
+                    first_token_ms = int((time.perf_counter() - t0) * 1000)
                 chunks_buf.append(delta)
                 yield _sse("delta", {"text": delta})
         except ProviderError as exc:
@@ -467,18 +568,44 @@ class ChatPipeline:
         )
 
         # 9. Assertion verification & Gate 2
-        verify_res = await self.verifier.verify(
-            db,
-            full_answer,
-            cited_pairs,
-            major=major,
-            grade=grade,
-            normalizer=normalizer,
-            expected_credit_numbers=expected_credit_nums,
-        )
-        g2 = self.gatekeeper.gate2(verify_res, cards, version_ref)
+        if verifier_enabled:
+            verify_res = await self.verifier.verify(
+                db,
+                full_answer,
+                cited_pairs,
+                major=major,
+                grade=grade,
+                normalizer=normalizer,
+                expected_credit_numbers=expected_credit_nums,
+            )
+            g2 = self.gatekeeper.gate2(verify_res, cards, version_ref)
+            verify_payload = verify_res.to_dict()
+        else:
+            from app.modules.gatekeeper.gatekeeper import GateDecision
+            from app.modules.verifier.verifier import VerifyResult
 
-        yield _sse("verify", verify_res.to_dict())
+            verify_res = VerifyResult(action="pass", assertions=[], weak_ratio=0.0)
+            g2 = GateDecision(allowed=True, action="pass", searched_scope=f"{major}{grade}版培养方案")
+            verify_payload = verify_res.to_dict()
+
+        yield _sse("verify", verify_payload)
+
+        if eval_overrides is not None:
+            ctx_for_trace = (
+                f"【系统计算结果】\n{credit_summary_compact}\n\n{built_ctx.prompt_text}"
+                if credit_summary_compact
+                else built_ctx.prompt_text
+            )
+            yield _sse(
+                "eval_trace",
+                {
+                    "rewritten_query": intent.rewritten,
+                    "rewrite_applied": intent.rewrite_applied,
+                    "pre_rerank_chunks": [_cand_trace(c) for c in pre_rerank_cands],
+                    "final_chunks": [_cand_trace(c) for c in final_candidates],
+                    "context_text": ctx_for_trace[:5000],
+                },
+            )
 
         latency = int((time.perf_counter() - t0) * 1000)
         if not g2.allowed:
@@ -490,7 +617,7 @@ class ChatPipeline:
                 rewritten_query=intent.rewritten,
                 intent=intent.intent,
                 citations=cards,
-                verify=verify_res.to_dict(),
+                verify=verify_payload,
                 status="refused",
                 refusal_code=g2.refusal_code,
                 latency_ms=latency,
@@ -526,6 +653,7 @@ class ChatPipeline:
                     "message_id": msg.id,
                     "status": "refused",
                     "latency_ms": latency,
+                    "first_token_ms": first_token_ms,
                     "token_in": usage_out.get("token_in", 0),
                     "token_out": usage_out.get("token_out", 0),
                     "degraded": degraded or None,
@@ -545,7 +673,7 @@ class ChatPipeline:
             rewritten_query=intent.rewritten,
             intent=intent.intent,
             citations=cards,
-            verify=verify_res.to_dict(),
+            verify=verify_payload,
             status=final_status,
             refusal_code=g2.refusal_code if final_status == "degraded" else None,
             latency_ms=latency,
@@ -567,6 +695,7 @@ class ChatPipeline:
                 "message_id": msg.id,
                 "status": final_status,
                 "latency_ms": latency,
+                "first_token_ms": first_token_ms,
                 "token_in": usage_out.get("token_in", 0),
                 "token_out": usage_out.get("token_out", 0),
                 "degraded": degraded or None,
@@ -583,8 +712,37 @@ class ChatPipeline:
         normalizer: CourseNormalizer,
         trace_id: str,
         t0: float,
+        *,
+        eval_overrides: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
         """Run isolated retrieval + generation per compared grade without mixing citations."""
+        ov = eval_overrides or {}
+        retrieval_mode = str(ov.get("retrieval_mode") or "hybrid")
+        use_rerank = bool(ov.get("use_rerank", True))
+        chunking_strategy = str(ov.get("chunking_strategy") or "row_structured")
+        fixed_store = ov.get("fixed_index_store") if chunking_strategy == "fixed_length" else None
+        expand_parent = chunking_strategy != "fixed_length"
+        first_token_ms: int | None = None
+        all_pre: list[dict[str, Any]] = []
+        all_fin: list[dict[str, Any]] = []
+        all_ctx_texts: list[str] = []
+
+        def _ct(c: Any) -> dict[str, Any]:
+            return {
+                "chunk_id": c.chunk_id,
+                "doc_code": c.doc_code,
+                "major": c.major,
+                "grade": c.grade,
+                "page_no": c.page_no,
+                "row_no": c.row_no,
+                "chunk_type": c.chunk_type,
+                "text": (c.text or "")[:400],
+                "dense_score": round(float(c.dense_score), 4),
+                "bm25_raw_score": round(float(c.bm25_raw_score), 4),
+                "rrf_score": round(float(c.rrf_score), 4),
+                "rerank_score": round(float(c.rerank_score), 4) if c.rerank_score is not None else None,
+            }
+
         yield _sse(
             "meta",
             {
@@ -611,25 +769,62 @@ class ChatPipeline:
             if g not in available:
                 part = f"【{g}版】该版本培养方案尚未入库。\n"
                 parts_text.append(part)
+                if first_token_ms is None:
+                    first_token_ms = int((time.perf_counter() - t0) * 1000)
                 yield _sse("delta", {"text": part})
                 continue
 
+            ents_g = normalizer.scan_known_entities(
+                intent.rewritten, g, major=version_ref.major
+            )
+            codes_g = [e.course_code for e in ents_g if e.course_code]
             ret = await self.retriever.retrieve(
                 db,
                 intent.rewritten,
                 major=version_ref.major,
                 grade=g,
                 include_unanswerable=True,
+                retrieval_mode=retrieval_mode,
                 top_k=req.options.top_k,
+                entity_codes=codes_g,
+                index_manager_override=fixed_store,
             )
-            rr = await self.reranker.rerank(intent.rewritten, ret.candidates, top_n=4)
-            ctx = self.context_builder.build(db, rr.candidates)
+            all_pre.extend(_ct(c) for c in ret.candidates)
+            if use_rerank:
+                rr = await self.reranker.rerank(
+                    intent.rewritten,
+                    ret.candidates,
+                    top_n=4,
+                    required_course_codes=codes_g,
+                )
+                cands_g = rr.candidates
+            else:
+                cands_g = ret.candidates[:4]
+            all_fin.extend(_ct(c) for c in cands_g)
+            ctx = self.context_builder.build(db, cands_g, expand_parent=expand_parent)
+            all_ctx_texts.append(ctx.prompt_text[:2500])
             header = f"【{g}版培养方案】\n"
             parts_text.append(header)
+            if first_token_ms is None:
+                first_token_ms = int((time.perf_counter() - t0) * 1000)
             yield _sse("delta", {"text": header})
+            topic_q = re.sub(
+                r"^(?:请)?(?:对比|比较)[^，,《]*?(?:培养方案|版本|版)[，,、\s]*",
+                "",
+                intent.rewritten,
+            ).strip()
+            topic_q = re.sub(
+                r"(?:有什么变化|有何变化|有哪些变化|变化是什么|有何不同|有什么不同|有什么区别|差异是什么)[？?]?$",
+                "是多少？",
+                topic_q,
+            )
+            per_ver_question = (
+                f"在{version_ref.major}{g}版培养方案中，{topic_q or intent.rewritten}"
+                f"（仅回答{g}版培养方案中的具体数值与事实，每句句号前标注 [1] 或 [2]。）"
+            )
             try:
                 resp = await self.generator.generate_answer(
-                    question=intent.rewritten,
+                    question=per_ver_question,
                     context=ctx,
                     major=version_ref.major,
                     grade=g,
@@ -639,7 +834,7 @@ class ChatPipeline:
                 ans = "生成失败，请查阅对应版本引用卡片。"
             parts_text.append(ans + "\n\n")
             yield _sse("delta", {"text": ans + "\n\n"})
-            cards, _ = self.citation_builder.build_citations(rr.candidates, ans, max_citations=2)
+            cards, _ = self.citation_builder.build_citations(cands_g, ans, max_citations=2)
             for c in cards:
                 c["version_group"] = g
                 all_cards.append(c)
@@ -658,8 +853,24 @@ class ChatPipeline:
             latency_ms=latency,
         )
         yield _sse("verify", {"action": "pass", "assertions": [], "weak_ratio": 0.0})
+        if eval_overrides is not None:
+            yield _sse(
+                "eval_trace",
+                {
+                    "rewritten_query": intent.rewritten,
+                    "rewrite_applied": intent.rewrite_applied,
+                    "pre_rerank_chunks": all_pre,
+                    "final_chunks": all_fin,
+                    "context_text": "\n\n".join(all_ctx_texts)[:5000],
+                },
+            )
         yield _sse("citations", {"citations": all_cards})
         yield _sse(
             "done",
-            {"message_id": msg.id, "status": "answered", "latency_ms": latency},
+            {
+                "message_id": msg.id,
+                "status": "answered",
+                "latency_ms": latency,
+                "first_token_ms": first_token_ms,
+            },
         )

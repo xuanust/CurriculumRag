@@ -1,0 +1,114 @@
+{
+  "run_code": "E5-verifier-off",
+  "corpus_hash": "9638c271cc2b4713",
+  "config": {
+    "label": "混合+重排 × 行级结构化(生产)",
+    "retrieval": "hybrid_rerank",
+    "retrieval_mode": "hybrid",
+    "use_rerank": true,
+    "chunking": "row_structured",
+    "verifier_enabled": false
+  },
+  "case_count": 40,
+  "overall": {
+    "total": 40,
+    "answered": 20,
+    "refused": 20,
+    "faithfulness": 0.9,
+    "answer_relevancy": 0.9875,
+    "context_precision": 0.95,
+    "context_recall": 1.0,
+    "key_element_hit_rate": 0.45,
+    "refusal_accuracy": 1.0,
+    "refusal_wording_compliance": 1.0,
+    "false_refusal_rate": 0.0,
+    "citation_hit_rate": 1.0,
+    "uncited_assertion_rate": 0.0,
+    "credit_consistency_rate": null,
+    "baseline_missing_degrade_rate": null,
+    "cross_version_accuracy": null,
+    "ttft_p50_ms": 3843,
+    "ttft_p95_ms": 5262,
+    "latency_p50_ms": 2938,
+    "latency_p95_ms": 4959
+  },
+  "by_type": {
+    "direct": {
+      "total": 20,
+      "answered": 20,
+      "refused": 0,
+      "faithfulness": 0.9,
+      "context_precision": 0.95,
+      "context_recall": 1.0,
+      "key_element_hit_rate": 0.45,
+      "latency_p50_ms": 4077
+    },
+    "out_of_scope": {
+      "total": 20,
+      "answered": 0,
+      "refused": 20,
+      "faithfulness": null,
+      "context_precision": null,
+      "context_recall": null,
+      "key_element_hit_rate": null,
+      "latency_p50_ms": 13
+    }
+  },
+  "failures": [
+    {
+      "case_uid": "D-050",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['总计', '162']"
+    },
+    {
+      "case_uid": "D-051",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['总计', '156.0']"
+    },
+    {
+      "case_uid": "D-052",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '3', '32']"
+    },
+    {
+      "case_uid": "D-053",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['形势与政策（1）', '0.5', '8']"
+    },
+    {
+      "case_uid": "D-056",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['形势与政策（1）', '0.5']"
+    },
+    {
+      "case_uid": "D-058",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['形势与政策（1）', '0.5']"
+    },
+    {
+      "case_uid": "D-059",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']"
+    },
+    {
+      "case_uid": "D-060",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']"
+    },
+    {
+      "case_uid": "D-001",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-006",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['马克思主义基本原理', '3.0']"
+    },
+    {
+      "case_uid": "D-007",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    }
+  ]
+}

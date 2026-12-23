@@ -29,6 +29,7 @@ models/
 *.db-shm
 *.pkl
 chroma/
+eval/reports/runs/*.progress.jsonl
 
 # ---- 前端 / 日志 ----
 node_modules/

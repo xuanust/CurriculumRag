@@ -36,6 +36,9 @@ _HEDGE_WORDS = ("约", "大约", "约为", "大概", "左右", "上下", "近", 
 _DEMAND_RE = re.compile(r"(要求|需修|应修|修满|毕业要求|最低).*?学分")
 _CLARIFY_RE = re.compile(r"(选课池|非要求|不是要求|列出课程.*之和|不是毕业要求)")
 _SENTENCE_RE = re.compile(r"[^。！？；\n]+[。！？；]?")
+_NUM_NEG_PREFIX_RE = re.compile(r"(?:不是|并非|非|而非|未写明|未找到|没有|不存在|并未)")
+_NUM_NEG_SENT_RE = re.compile(r"(?:未找到|未写明|不是|并非)")
+_SUM_WORD_RE = re.compile(r"(?:合计|共|总计|之和|相加|总共)")
 _CN_NUM_MAP = {
     "一": 1,
     "二": 2,
@@ -184,6 +187,12 @@ class AssertionVerifier:
                 val = _to_number(m.group(1))
                 if val is None:
                     continue
+                prefix_win = answer[max(0, m.start() - 6) : m.start()]
+                if _NUM_NEG_PREFIX_RE.search(prefix_win):
+                    continue
+                sent = _sentence_of(answer, m.start())
+                if m.start() > 0 and answer[m.start() - 1] in ('“', '"', '「') and _NUM_NEG_SENT_RE.search(sent):
+                    continue
                 ctx_win = answer[max(0, m.start() - 3) : min(len(answer), m.end() + 3)]
                 hedged = any(h in ctx_win for h in _HEDGE_WORDS)
                 out.append(
@@ -192,7 +201,7 @@ class AssertionVerifier:
                         type="numeric",
                         field=ftype,
                         value=val,
-                        sentence=_sentence_of(answer, m.start()),
+                        sentence=sent,
                         span=m.span(),
                         hedged=hedged,
                     )
@@ -249,8 +258,8 @@ class AssertionVerifier:
             resp = await self.llm.chat(
                 [{"role": "user", "content": prompt}],
                 temperature=0.0,
-                max_tokens=400,
-                timeout_read=10.0,
+                max_tokens=1500,
+                timeout_read=20.0,
             )
             raw = resp.content.strip()
             m = re.search(r"\[.*\]", raw, re.DOTALL)
@@ -303,6 +312,43 @@ class AssertionVerifier:
                     break
 
         if not hits:
+            if a.field == "credit" and a.value is not None and _SUM_WORD_RE.search(a.sentence):
+                seen_cids: set[int] = set()
+                per_chunk_credits: list[tuple[int, list[float]]] = []
+                for eid, cand in cited_items:
+                    if cand.chunk_id in seen_cids:
+                        continue
+                    seen_cids.add(cand.chunk_id)
+                    cvals = _extract_field_values_from_chunk(cand, "credit")
+                    if cvals:
+                        per_chunk_credits.append((eid, list(dict.fromkeys(cvals))))
+                if len(per_chunk_credits) >= 2:
+                    # Check exact sum across 2+ distinct cited chunks (bounded subset search)
+                    matched_eid: int | None = None
+                    n_chunks = min(len(per_chunk_credits), 5)
+                    # Check full sum of first representative credit per chunk, and pairwise sums
+                    for i in range(n_chunks):
+                        for j in range(i + 1, n_chunks):
+                            for vi in per_chunk_credits[i][1]:
+                                for vj in per_chunk_credits[j][1]:
+                                    if abs((vi + vj) - a.value) <= tol:
+                                        matched_eid = per_chunk_credits[i][0]
+                                        break
+                                if matched_eid is not None:
+                                    break
+                            if matched_eid is not None:
+                                break
+                        if matched_eid is not None:
+                            break
+                    if matched_eid is None and n_chunks >= 3:
+                        first_sum = sum(per_chunk_credits[k][1][0] for k in range(n_chunks))
+                        if abs(first_sum - a.value) <= tol:
+                            matched_eid = per_chunk_credits[0][0]
+                    if matched_eid is not None:
+                        a.verdict = "supported"
+                        a.reason = "sum_of_cited_credits"
+                        a.evidence_id = matched_eid
+                        return
             a.verdict = "unsupported"
             a.reason = "number_not_found_in_bound_evidence"
             return

@@ -383,7 +383,11 @@ CurriculumRag/
 │   │   │                           # query / session / generator / verifier / gatekeeper / credit / admin / eval
 │   │   ├── providers/              # base / llm / embed / rerank / health
 │   │   └── schemas/                # auth / chat / credit / admin / eval / common
-│   └── tests/                      # 7 个测试文件（32 个离线用例）
+│   └── tests/                      # 8 个测试文件（39 个离线用例）
+├── eval/
+│   ├── scripts/                    # build_testset.py / validate_testset.py / metrics.py / run_eval.py
+│   ├── testset/                    # testset_v1.jsonl (120题) + credit_fixtures.json + E4/E6 子集
+│   └── reports/                    # summary_main_3x2 / summary_ablations / acceptance_report_v1
 └── frontend/
     ├── package.json / vite.config.ts / tsconfig.json
     └── src/
@@ -404,14 +408,32 @@ CurriculumRag/
 提交 PR 前请确认后端单测与前端构建均通过：
 
 ```bash
-# 后端离线单元测试（不调用外部付费 API，共 32 条用例）
+# 后端离线单元测试（不调用外部付费 API，共 39 条用例）
 cd backend
 python -m pytest -v
 
 # 前端 TypeScript 类型检查与生产构建
 cd frontend
 npm run build
+
+# M3 评测流水线（需配置有效 API Key；支持 --resume 断点续跑）
+python eval/scripts/validate_testset.py --import-db
+python eval/scripts/run_eval.py --mode smoke --judge --concurrency 4 --save-db
+python eval/scripts/run_eval.py --mode all --judge --concurrency 4 --save-db --resume
 ```
+
+### M3 实测主实验摘要（`corpus_hash = 9638c271cc2b4713`，120 题）
+
+| 配置 | 检索 × 切片 | 忠实度 | 相关性 | 精确率 | 召回率 | 拒答准确率 | 误拒率 | 引用命中 | 无引用断言率 |
+|---|---|---|---|---|---|---|---|---|---|
+| **A1** | 纯稠密 × 行级结构化 | 83.7% | 85.0% | 76.3% | 80.5% | 100.0% | 2.0% | 89.8% | 2.1% |
+| **A2** | 纯稠密 × 定长512 | 65.2% | 60.5% | 34.8% | 27.5% | 100.0% | 50.0% | 70.0% | 2.6% |
+| **B1** | 混合(RRF) × 行级结构化 | 87.7% | 86.9% | 77.8% | 78.0% | 100.0% | 3.0% | 89.7% | 2.6% |
+| **B2** | 混合(RRF) × 定长512 | 79.3% | 83.0% | 65.7% | 64.0% | 100.0% | 53.0% | 78.7% | 2.3% |
+| **C1** | 混合+重排 × 行级结构化（生产） | **91.9%** | **91.8%** | **84.0%** | **88.5%** | **100.0%** | **2.0%** | **96.9%** | **2.9%** |
+| **C2** | 混合+重排 × 定长512 | 91.0% | 88.3% | 71.5% | 75.5% | 100.0% | 51.0% | 93.9% | 2.1% |
+
+完整对照、消融（E3–E6）及 §8.5 14 项验收记录见 [`eval/reports/summary_main_3x2.md`](eval/reports/summary_main_3x2.md)、[`eval/reports/summary_ablations.md`](eval/reports/summary_ablations.md) 与 [`eval/reports/acceptance_report_v1.md`](eval/reports/acceptance_report_v1.md)。
 
 ---
 
@@ -453,7 +475,7 @@ npm run build
 | **M1.5** | 6 专业 × 2 版本共 12 份培养方案入库、78 条官方基线、真实成绩单回归 | 已完成 |
 | **M2** | Vue 3 前端 7 个页面开发与 FastAPI 单服务静态托管联调 | 已完成 |
 | **M2.5** | 登录注册、双重加密（RSA-OAEP + scrypt + AES-GCM）与三层角色权限隔离 | 已完成 |
-| **M3** | 120 题测试集构建、评测脚本与对照/消融实验（§8） | 待开发 |
+| **M3** | 120 题测试集构建、评测脚本与对照/消融实验（§8） | 已完成（#3 溯源覆盖 2.9%/96.9% 如实记未达标） |
 | **M4** | Docker 多阶段打包与 2C2G 云端部署、备份与回滚演练 | 待部署 |
 | **M5** | 文档收口、`reproduce.md`、`openapi.json`、论文定稿与答辩演示 | 待完成 |
 

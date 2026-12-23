@@ -80,7 +80,10 @@ def create_app() -> FastAPI:
                     candidate = (dist_root / rel).resolve()
                     if candidate.is_relative_to(dist_root) and candidate.is_file():
                         return FileResponse(candidate)
-                return FileResponse(dist_root / "index.html")
+                return FileResponse(
+                    dist_root / "index.html",
+                    headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+                )
             return JSONResponse(status_code=404, content={"detail": str(exc.detail)})
 
     return app

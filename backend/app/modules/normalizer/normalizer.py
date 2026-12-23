@@ -36,9 +36,9 @@ _GENERIC_ALIAS_BLOCKLIST = {
 
 _PAREN_RE = re.compile(r"[（(]([^）)]+)[）)]")
 _CODE_TOKEN_RE = re.compile(r"\b[0-9]{3}[A-Za-z]{1,4}[0-9]{2,4}\b|\b[A-Za-z]{2,4}[0-9]{3,5}\b")
-_UNC_PHRASE_RE = re.compile(
-    r"(?:《([^》]{2,30})》|「([^」]{2,30})」|“([^”]{2,30})”|"
-    r"([\u4e00-\u9fffA-Za-z0-9+#]{2,20})(?:这门课|这门|该课|的学分|几学分|多少学分|的学时|的先修|第几学期|什么时候开))"
+_BOOK_TITLE_RE = re.compile(r"《([^》]{2,30})》")
+_BARE_COURSE_SUFFIX_RE = re.compile(
+    r"([\u4e00-\u9fffA-Za-z0-9+#]{2,20})(?:这门课|这门|该课|的学分|几学分|多少学分|的学时|的先修|第几学期|什么时候开)"
 )
 _QA_STOP_PHRASES = {
     "这门课",
@@ -55,6 +55,35 @@ _QA_STOP_PHRASES = {
     "列出",
     "选课池",
     "课程",
+    "各是",
+    "分别是",
+    "大约是",
+    "大概是",
+    "大概",
+    "大约",
+    "总计",
+    "小计",
+    "合计",
+    "共需",
+    "一共",
+    "还差",
+    "已修",
+    "达标",
+    "是否",
+    "有没有",
+    "帮我",
+    "判定",
+    "行是",
+    "共是",
+    "应是",
+    "需是",
+    "都是",
+    "还是",
+    "最低是",
+    "表格",
+    "总计行",
+    "小计行",
+    "合计行",
 }
 _QA_STOP_SUBSTRINGS = (
     "专业核心",
@@ -79,6 +108,23 @@ _QA_STOP_SUBSTRINGS = (
     "核心课",
     "平台课",
     "基础课",
+    "还差",
+    "已修",
+    "达标",
+    "判定",
+    "总计",
+    "小计",
+    "合计",
+    "未建档",
+    "拓展",
+    "交流",
+    "实训",
+    "荣誉",
+    "各是",
+    "分别是",
+    "大约",
+    "大概",
+    "帮我",
 )
 
 
@@ -361,14 +407,13 @@ class CourseNormalizer:
             if tok not in {s.upper() for s in covered_surfaces}:
                 out.append(tok)
 
-        # 2. Quoted or course-attribute context phrases
-        for m in _UNC_PHRASE_RE.finditer(text):
-            phrase = next((g for g in m.groups() if g), "").strip()
+        # 2. Explicit book-title course mentions (《...》)
+        def _maybe_add(raw_phrase: str) -> None:
+            phrase = raw_phrase.strip()
             if not phrase or len(phrase) < 2:
-                continue
-            # Strip leading question prefixes
+                return
             phrase = re.sub(
-                r"^(?:请问|我想问|帮我查|查一下|查询|告诉我|什么是|问一下|那|还有)",
+                r"^(?:请问|我想问|帮我查|帮我判定一下|帮我|查一下|查询|告诉我|什么是|问一下|那|还有|我的|我)",
                 "",
                 phrase,
             ).strip()
@@ -379,9 +424,22 @@ class CourseNormalizer:
                 or _is_non_course_phrase(canon)
                 or any(canon in s or s in canon for s in covered_surfaces)
             ):
-                continue
+                return
             if canon not in out:
                 out.append(canon)
+
+        for m in _BOOK_TITLE_RE.finditer(text):
+            _maybe_add(m.group(1))
+
+        # 3. Bare course-attribute suffix phrases only when no exact/book-title hit exists
+        if not exact_hits and not out:
+            stripped_text = _BOOK_TITLE_RE.sub("", text)
+            for m in _BARE_COURSE_SUFFIX_RE.finditer(stripped_text):
+                cand = m.group(1).strip()
+                # Exclude copula/table-row fragments like "行是多少学分"
+                if cand.endswith(("行是", "共是", "应是", "需是", "都是", "是", "为", "有")) and len(cand) <= 3:
+                    continue
+                _maybe_add(cand)
         return out
 
     def scan_known_entities(

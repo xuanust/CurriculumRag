@@ -107,15 +107,16 @@ class Settings(BaseSettings):
     # Timeouts & concurrency
     llm_timeout_connect: float = 5.0
     llm_timeout_read: float = 60.0
-    rewrite_timeout: float = 2.5
+    rewrite_timeout: float = 12.0
     embed_timeout: float = 15.0
-    rerank_timeout: float = 4.0
+    rerank_timeout: float = 8.0
     max_api_concurrency: int = 4
 
     # Generation
     gen_temperature: float = 0.1
     gen_top_p: float = 0.9
-    gen_max_tokens: int = 800
+    gen_max_tokens: int = 2048
+    gen_disable_thinking: bool = True
     max_context_tokens: int = 6000
 
     # Chunker
@@ -142,7 +143,7 @@ class Settings(BaseSettings):
     numeric_tolerance: float = 0.0
     clause_keyword_coverage: float = 0.60
     max_assertions_check: int = 20
-    gate1_min_score: float = 0.35
+    gate1_min_score: float = 0.20
     bm25_min_raw_score: float = 1.5
     gate1_entity_strict: bool = True
     citation_max: int = 3

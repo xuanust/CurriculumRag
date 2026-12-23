@@ -1,0 +1,488 @@
+{
+  "run_code": "A2-dense_only-fixed512",
+  "corpus_hash": "9638c271cc2b4713",
+  "config": {
+    "label": "纯稠密 × 定长512",
+    "retrieval": "dense_only",
+    "retrieval_mode": "dense_only",
+    "use_rerank": false,
+    "chunking": "fixed_length"
+  },
+  "case_count": 120,
+  "overall": {
+    "total": 120,
+    "answered": 50,
+    "refused": 70,
+    "faithfulness": 0.6525,
+    "answer_relevancy": 0.605,
+    "context_precision": 0.3477,
+    "context_recall": 0.275,
+    "key_element_hit_rate": 0.5,
+    "refusal_accuracy": 1.0,
+    "refusal_wording_compliance": 1.0,
+    "false_refusal_rate": 0.5,
+    "citation_hit_rate": 0.7,
+    "uncited_assertion_rate": 0.0256,
+    "credit_consistency_rate": 1.0,
+    "baseline_missing_degrade_rate": 1.0,
+    "cross_version_accuracy": 0.4,
+    "ttft_p50_ms": 3115,
+    "ttft_p95_ms": 4697,
+    "latency_p50_ms": 2130,
+    "latency_p95_ms": 6786
+  },
+  "by_type": {
+    "direct": {
+      "total": 60,
+      "answered": 19,
+      "refused": 41,
+      "faithfulness": 0.5625,
+      "context_precision": 0.2727,
+      "context_recall": 0.1167,
+      "key_element_hit_rate": 0.0833,
+      "latency_p50_ms": 1580
+    },
+    "multihop": {
+      "total": 25,
+      "answered": 16,
+      "refused": 9,
+      "faithfulness": 0.5667,
+      "context_precision": 0.3889,
+      "context_recall": 0.42,
+      "key_element_hit_rate": 0.48,
+      "latency_p50_ms": 5098
+    },
+    "credit": {
+      "total": 15,
+      "answered": 15,
+      "refused": 0,
+      "faithfulness": 0.8345,
+      "context_precision": 0.4,
+      "context_recall": 0.6667,
+      "key_element_hit_rate": 1.0,
+      "latency_p50_ms": 3307
+    },
+    "out_of_scope": {
+      "total": 20,
+      "answered": 0,
+      "refused": 20,
+      "faithfulness": null,
+      "context_precision": null,
+      "context_recall": null,
+      "key_element_hit_rate": null,
+      "latency_p50_ms": 22
+    }
+  },
+  "failures": [
+    {
+      "case_uid": "D-001",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-002",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-003",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-004",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-005",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-006",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-007",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-008",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-009",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-010",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-011",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-012",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-013",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-014",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-015",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-016",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-017",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-018",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-019",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-020",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-021",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-022",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-023",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-024",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-025",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-026",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-027",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-028",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-029",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-030",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-031",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-032",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['中国近现代史纲要', '720GS002', '32']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-033",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-034",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-035",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-036",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-037",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['3.1.全面贯彻党的教育方针，']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-038",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['3.1素养要求', '团队']"
+    },
+    {
+      "case_uid": "D-040",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['3.1素质要求']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-041",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['毕业要求', '团队']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-042",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毕业要求', '终身学习']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-043",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业基础课', '54.5']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-044",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['专业核心课', '42.5']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-046",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['专业基础课', '50.0']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-047",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['专业核心课', '65.0']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-049",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['总计', '165']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-050",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['总计', '162']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-051",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['总计', '156.0']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-052",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '3', '32']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-053",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-054",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-055",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-056",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-057",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-058",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-059",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-060",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "M-001",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['C语言程序设计', '3', '2']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "M-002",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['数据结构', '3.5', '4']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "M-003",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['计算机网络', '3.5', '4']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "M-005",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['毕业设计', '10', '14']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "M-007",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    },
+    {
+      "case_uid": "M-008",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['C语言程序设计', '3', '1.5']"
+    },
+    {
+      "case_uid": "M-009",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['网络攻防技术', '3', '2.0']"
+    },
+    {
+      "case_uid": "M-011",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-012",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-013",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "M-014",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "M-015",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-016",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "M-017",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-018",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "M-020",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-022",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['专业', '50.0', '专业', '15']"
+    },
+    {
+      "case_uid": "M-023",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业', '19.0', '专业', '65.0']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "M-025",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['通识', '10.0', '专业', '14']"
+    },
+    {
+      "case_uid": "C-009",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-010",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-011",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-012",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-013",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6)"
+    },
+    {
+      "case_uid": "C-015",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.25)"
+    }
+  ]
+}

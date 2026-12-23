@@ -14,6 +14,10 @@ class EvalRunConfig(BaseModel):
     rrf_k: int = 60
     rerank_top_n: int = 6
     gate1_min_score: float = 0.35
+    verifier_enabled: bool = True
+    version_filter_enabled: bool = True
+    credit_constraint_enabled: bool = True
+    rewrite_enabled: bool = True
     model: str | None = None
     judge_model: str | None = None
 

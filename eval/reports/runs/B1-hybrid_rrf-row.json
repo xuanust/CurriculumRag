@@ -1,0 +1,278 @@
+{
+  "run_code": "B1-hybrid_rrf-row",
+  "corpus_hash": "9638c271cc2b4713",
+  "config": {
+    "label": "混合(BM25+稠密+RRF) × 行级结构化",
+    "retrieval": "hybrid_rrf",
+    "retrieval_mode": "hybrid",
+    "use_rerank": false,
+    "chunking": "row_structured"
+  },
+  "case_count": 120,
+  "overall": {
+    "total": 120,
+    "answered": 97,
+    "refused": 23,
+    "faithfulness": 0.8771,
+    "answer_relevancy": 0.8686,
+    "context_precision": 0.7783,
+    "context_recall": 0.78,
+    "key_element_hit_rate": 0.6804,
+    "refusal_accuracy": 1.0,
+    "refusal_wording_compliance": 1.0,
+    "false_refusal_rate": 0.03,
+    "citation_hit_rate": 0.8969,
+    "uncited_assertion_rate": 0.0262,
+    "credit_consistency_rate": 1.0,
+    "baseline_missing_degrade_rate": 1.0,
+    "cross_version_accuracy": 1.0,
+    "ttft_p50_ms": 3289,
+    "ttft_p95_ms": 4899,
+    "latency_p50_ms": 3671,
+    "latency_p95_ms": 7652
+  },
+  "by_type": {
+    "direct": {
+      "total": 60,
+      "answered": 58,
+      "refused": 2,
+      "faithfulness": 0.8966,
+      "context_precision": 0.85,
+      "context_recall": 0.85,
+      "key_element_hit_rate": 0.55,
+      "latency_p50_ms": 3996
+    },
+    "multihop": {
+      "total": 25,
+      "answered": 24,
+      "refused": 1,
+      "faithfulness": 0.875,
+      "context_precision": 0.7533,
+      "context_recall": 0.76,
+      "key_element_hit_rate": 0.8,
+      "latency_p50_ms": 4289
+    },
+    "credit": {
+      "total": 15,
+      "answered": 15,
+      "refused": 0,
+      "faithfulness": 0.8056,
+      "context_precision": 0.5333,
+      "context_recall": 0.5333,
+      "key_element_hit_rate": 1.0,
+      "latency_p50_ms": 3466
+    },
+    "out_of_scope": {
+      "total": 20,
+      "answered": 0,
+      "refused": 20,
+      "faithfulness": null,
+      "context_precision": null,
+      "context_recall": null,
+      "key_element_hit_rate": null,
+      "latency_p50_ms": 15
+    }
+  },
+  "failures": [
+    {
+      "case_uid": "D-001",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-004",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德与法治', '3.0']"
+    },
+    {
+      "case_uid": "D-007",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-010",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德与法治', '3.0']"
+    },
+    {
+      "case_uid": "D-011",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['中国近现代史纲要', '720GS002', '32']"
+    },
+    {
+      "case_uid": "D-013",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-015",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['马克思主义基本原理概论', '3']"
+    },
+    {
+      "case_uid": "D-016",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德与法治', '3.0']"
+    },
+    {
+      "case_uid": "D-019",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-022",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德与法治', '3.0']"
+    },
+    {
+      "case_uid": "D-025",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-031",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-037",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['3.1.全面贯彻党的教育方针，']"
+    },
+    {
+      "case_uid": "D-041",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毕业要求', '团队']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-043",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业基础课', '54.5']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-044",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业核心课', '42.5']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-046",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['专业基础课', '50.0']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-047",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业核心课', '65.0']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-049",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['总计', '165']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-050",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['总计', '162']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-051",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['总计', '156.0']"
+    },
+    {
+      "case_uid": "D-052",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '3', '32']"
+    },
+    {
+      "case_uid": "D-053",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['形势与政策（1）', '0.5', '8']"
+    },
+    {
+      "case_uid": "D-054",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-055",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-056",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['形势与政策（1）', '0.5']"
+    },
+    {
+      "case_uid": "D-058",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['形势与政策（1）', '0.5']"
+    },
+    {
+      "case_uid": "D-059",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']"
+    },
+    {
+      "case_uid": "D-060",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']"
+    },
+    {
+      "case_uid": "M-019",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['通识', '10.0', '专业', '15']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "M-020",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业', '54.5', '专业', '42.5']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "M-022",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业', '50.0', '专业', '15']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "M-023",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['专业', '19.0', '专业', '65.0']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "M-025",
+      "stage": "rerank",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "C-008",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.25)"
+    },
+    {
+      "case_uid": "C-009",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-010",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-011",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    },
+    {
+      "case_uid": "C-012",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    },
+    {
+      "case_uid": "C-015",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    }
+  ]
+}

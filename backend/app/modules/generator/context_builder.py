@@ -80,6 +80,7 @@ class ContextBuilder:
         candidates: list[Candidate],
         *,
         budget_tokens: int | None = None,
+        expand_parent: bool = True,
     ) -> BuiltContext:
         total_budget = budget_tokens or self.settings.max_context_tokens
         parent_budget = int(total_budget * 0.40)
@@ -104,7 +105,8 @@ class ContextBuilder:
 
             parent_txt = ""
             if (
-                cand.block_id not in expanded_parents
+                expand_parent
+                and cand.block_id not in expanded_parents
                 and expand_count < self.settings.parent_expand_max
                 and used_parent_tokens < parent_budget
             ):

@@ -163,7 +163,7 @@ class IndexManager:
             self._custom_terms_cache.pop(k, None)
 
     def _partition_fingerprint(
-        self, db: Session, major: str, grade: int, include_unanswerable: bool
+        self, db: Session, major: str, grade: int | None, include_unanswerable: bool
     ) -> str:
         q = (
             db.query(
@@ -174,42 +174,45 @@ class IndexManager:
             .join(Document, Chunk.document_id == Document.id)
             .filter(
                 Chunk.major == major,
-                Chunk.grade == grade,
                 Document.revision_status == "final",
             )
         )
+        if grade is not None:
+            q = q.filter(Chunk.grade == grade)
         if not include_unanswerable:
             q = q.filter(Document.is_answerable == 1)
         cnt, max_id, max_upd = q.one()
-        return f"{major}:{grade}:{int(include_unanswerable)}:{cnt}:{max_id}:{max_upd}"
+        g_tag = str(grade) if grade is not None else "ALL"
+        return f"{major}:{g_tag}:{int(include_unanswerable)}:{cnt}:{max_id}:{max_upd}"
 
-    def _load_custom_terms(self, db: Session, major: str, grade: int) -> set[str]:
-        key = (major, grade)
+    def _load_custom_terms(self, db: Session, major: str, grade: int | None) -> set[str]:
+        cache_g = grade if grade is not None else 0
+        key = (major, cache_g)
         if key in self._custom_terms_cache:
             return self._custom_terms_cache[key]
         terms: set[str] = set()
-        for c in (
-            db.query(Course)
-            .filter(Course.major == major, Course.grade == grade)
-            .all()
-        ):
+        q_course = db.query(Course).filter(Course.major == major)
+        if grade is not None:
+            q_course = q_course.filter(Course.grade == grade)
+        for c in q_course.all():
             if c.course_name_std:
                 terms.add(c.course_name_std)
             if c.course_code:
                 terms.add(c.course_code)
-        for al in (
+        q_alias = (
             db.query(CourseAlias)
             .join(Course, CourseAlias.course_id == Course.id)
-            .filter(Course.major == major, Course.grade == grade)
-            .all()
-        ):
+            .filter(Course.major == major)
+        )
+        if grade is not None:
+            q_alias = q_alias.filter(Course.grade == grade)
+        for al in q_alias.all():
             if al.alias:
                 terms.add(al.alias)
-        for m in (
-            db.query(Module)
-            .filter(Module.major == major, Module.grade == grade)
-            .all()
-        ):
+        q_mod = db.query(Module).filter(Module.major == major)
+        if grade is not None:
+            q_mod = q_mod.filter(Module.grade == grade)
+        for m in q_mod.all():
             if m.module_name:
                 terms.add(m.module_name)
         for t in terms:
@@ -218,21 +221,23 @@ class IndexManager:
         self._custom_terms_cache[key] = terms
         return terms
 
-    def _pkl_path(self, major: str, grade: int, include_unanswerable: bool, fp: str) -> Path:
+    def _pkl_path(self, major: str, grade: int | None, include_unanswerable: bool, fp: str) -> Path:
         major_h = hashlib.md5(major.encode("utf-8")).hexdigest()[:6]
         fp_h = hashlib.md5(fp.encode("utf-8")).hexdigest()[:10]
-        return self.settings.data_path / f"bm25_{major_h}_{grade}_{int(include_unanswerable)}_{fp_h}.pkl"
+        g_tag = str(grade) if grade is not None else "ALL"
+        return self.settings.data_path / f"bm25_{major_h}_{g_tag}_{int(include_unanswerable)}_{fp_h}.pkl"
 
     def get_partition(
         self,
         db: Session,
         major: str,
-        grade: int,
+        grade: int | None,
         *,
         include_unanswerable: bool = False,
         force_rebuild: bool = False,
     ) -> PartitionIndex:
-        key = (major, grade, include_unanswerable)
+        cache_g = grade if grade is not None else 0
+        key = (major, cache_g, include_unanswerable)
         fp = self._partition_fingerprint(db, major, grade, include_unanswerable)
         cached = self._partitions.get(key)
         if not force_rebuild and cached is not None and cached.fingerprint == fp:
@@ -245,10 +250,11 @@ class IndexManager:
             .join(Block, Chunk.block_id == Block.id)
             .filter(
                 Chunk.major == major,
-                Chunk.grade == grade,
                 Document.revision_status == "final",
             )
         )
+        if grade is not None:
+            q = q.filter(Chunk.grade == grade)
         if not include_unanswerable:
             q = q.filter(Document.is_answerable == 1)
         rows = q.order_by(Chunk.id.asc()).all()
@@ -344,7 +350,7 @@ class IndexManager:
 
         part = PartitionIndex(
             major=major,
-            grade=grade,
+            grade=cache_g,
             include_unanswerable=include_unanswerable,
             fingerprint=fp,
             chunks=chunks_meta,
@@ -424,3 +430,229 @@ def get_index_manager() -> IndexManager:
     if _INDEX_MANAGER is None:
         _INDEX_MANAGER = IndexManager()
     return _INDEX_MANAGER
+
+
+class FixedLengthIndexStore:
+    """Cached flat fixed_length (512-token) partition store for A2/B2/C2 baseline comparison."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or get_settings()
+        self._delegate = IndexManager(self.settings)
+        self._chunks: list[ChunkMeta] = []
+        self._vectors: list[np.ndarray | None] = []
+        self._partitions: dict[tuple[str, int, bool], PartitionIndex] = {}
+        self._corpus_hash: str = ""
+
+    @staticmethod
+    def _default_cache_path(settings: Settings) -> Path:
+        return settings.data_path / "fixed_512_index.pkl"
+
+    def _build_drafts(self, db: Session) -> tuple[list[ChunkMeta], list[str]]:
+        from app.modules.chunker.chunker import Chunker
+        from app.modules.parser.parser import BlockDraft
+
+        chunker = Chunker(chunk_max_tokens=512, chunk_min_tokens=40)
+        docs = (
+            db.query(Document)
+            .filter(Document.revision_status == "final")
+            .order_by(Document.major.asc(), Document.grade.asc(), Document.id.asc())
+            .all()
+        )
+        metas: list[ChunkMeta] = []
+        texts: list[str] = []
+        syn_id = -1
+        for doc in docs:
+            blocks = (
+                db.query(Block)
+                .filter(Block.document_id == doc.id)
+                .order_by(Block.order_index.asc(), Block.id.asc())
+                .all()
+            )
+            for blk in blocks:
+                if not (blk.text_plain or "").strip():
+                    continue
+                draft = BlockDraft(
+                    block_type=blk.block_type,
+                    block_no=blk.block_no,
+                    heading=blk.heading,
+                    path=blk.path,
+                    depth=blk.depth,
+                    page_start=blk.page_start,
+                    page_end=blk.page_end,
+                    order_index=blk.order_index,
+                    text_plain=blk.text_plain,
+                    structured_json=None,
+                    module_code=None,
+                    char_start=blk.char_start,
+                    char_end=blk.char_end,
+                )
+                for cd in chunker.chunk_block(
+                    draft,
+                    major=doc.major,
+                    grade=doc.grade,
+                    doc_code=doc.doc_code,
+                    strategy="fixed_length",
+                ):
+                    if len((cd.text or "").strip()) < self.settings.min_text_len:
+                        continue
+                    metas.append(
+                        ChunkMeta(
+                            chunk_id=syn_id,
+                            block_id=blk.id,
+                            document_id=doc.id,
+                            chunk_type="prose",
+                            text=cd.text,
+                            structured_json=None,
+                            major=doc.major,
+                            grade=doc.grade,
+                            doc_code=doc.doc_code,
+                            doc_title=doc.title,
+                            page_no=cd.page_no,
+                            row_no=None,
+                            table_no=None,
+                            course_code=None,
+                            module_code=None,
+                            has_inherited=0,
+                            is_subtotal=0,
+                            path=blk.path,
+                            heading=blk.heading or "",
+                            char_start=blk.char_start,
+                            char_end=blk.char_end,
+                        )
+                    )
+                    texts.append(cd.text)
+                    syn_id -= 1
+        return metas, texts
+
+    async def ensure_built(
+        self,
+        db: Session,
+        embed_provider: Any,
+        *,
+        cache_path: Path | None = None,
+    ) -> int:
+        cpath = cache_path or self._default_cache_path(self.settings)
+        chash = compute_corpus_hash(db)
+        if self._chunks and self._corpus_hash == chash:
+            return len(self._chunks)
+
+        if cpath.is_file():
+            try:
+                with cpath.open("rb") as f:
+                    saved = pickle.load(f)
+                if (
+                    saved.get("corpus_hash") == chash
+                    and len(saved.get("chunks", [])) == len(saved.get("vectors", []))
+                    and len(saved.get("chunks", [])) > 0
+                ):
+                    self._corpus_hash = chash
+                    self._chunks = saved["chunks"]
+                    self._vectors = saved["vectors"]
+                    self._partitions.clear()
+                    return len(self._chunks)
+            except Exception:
+                pass
+
+        metas, texts = self._build_drafts(db)
+        vecs: list[np.ndarray | None] = [None] * len(texts)
+        if texts and embed_provider is not None and getattr(embed_provider, "available", False):
+            batch_size = max(1, int(self.settings.embed_batch_size))
+            for start in range(0, len(texts), batch_size):
+                batch_texts = texts[start : start + batch_size]
+                batch_vecs = await embed_provider.embed(batch_texts, batch=batch_size)
+                for offset, v in enumerate(batch_vecs):
+                    arr = np.asarray(v, dtype=np.float32)
+                    norm = float(np.linalg.norm(arr))
+                    if norm > 0:
+                        arr = arr / norm
+                    vecs[start + offset] = arr
+
+        self._corpus_hash = chash
+        self._chunks = metas
+        self._vectors = vecs
+        self._partitions.clear()
+
+        if metas:
+            try:
+                cpath.parent.mkdir(parents=True, exist_ok=True)
+                with cpath.open("wb") as f:
+                    pickle.dump(
+                        {
+                            "corpus_hash": chash,
+                            "chunks": metas,
+                            "vectors": vecs,
+                        },
+                        f,
+                    )
+            except Exception:
+                pass
+        return len(metas)
+
+    def get_partition(
+        self,
+        db: Session,
+        major: str,
+        grade: int | None,
+        *,
+        include_unanswerable: bool = False,
+        force_rebuild: bool = False,
+    ) -> PartitionIndex:
+        cache_g = grade if grade is not None else 0
+        key = (major, cache_g, include_unanswerable)
+        if not force_rebuild and key in self._partitions:
+            return self._partitions[key]
+
+        subset_meta: list[ChunkMeta] = []
+        id_to_pos: dict[int, int] = {}
+        dense_pos: list[int] = []
+        dense_vecs: list[np.ndarray] = []
+
+        for meta, vec in zip(self._chunks, self._vectors):
+            if meta.major != major:
+                continue
+            if grade is not None and meta.grade != grade:
+                continue
+            pos = len(subset_meta)
+            subset_meta.append(meta)
+            id_to_pos[meta.chunk_id] = pos
+            if vec is not None:
+                dense_pos.append(pos)
+                dense_vecs.append(vec)
+
+        matrix: np.ndarray | None = None
+        if dense_vecs:
+            dim = dense_vecs[0].shape[0]
+            compatible = [v for v in dense_vecs if v.shape[0] == dim]
+            if len(compatible) == len(dense_vecs):
+                matrix = np.vstack(dense_vecs).astype(np.float32, copy=False)
+
+        terms = self._delegate._load_custom_terms(db, major, grade)
+        tokenized = [
+            tokenize_for_bm25(m.text, terms) or ["_empty_"] for m in subset_meta
+        ]
+        bm25 = BM25Okapi(tokenized) if subset_meta else None
+
+        part = PartitionIndex(
+            major=major,
+            grade=cache_g,
+            include_unanswerable=include_unanswerable,
+            fingerprint=f"fixed512:{self._corpus_hash}:{major}:{cache_g}",
+            chunks=subset_meta,
+            id_to_pos=id_to_pos,
+            dense_pos=dense_pos,
+            matrix=matrix,
+            bm25=bm25,
+            tokenized_corpus=tokenized,
+        )
+        self._partitions[key] = part
+        return part
+
+    def search_dense(
+        self, part: PartitionIndex, query_vec: np.ndarray, top_k: int = 20
+    ) -> list[tuple[ChunkMeta, float]]:
+        return self._delegate.search_dense(part, query_vec, top_k=top_k)
+
+    def search_sparse(
+        self, db: Session, part: PartitionIndex, query: str, top_k: int = 20
+    ) -> list[tuple[ChunkMeta, float]]:
+        return self._delegate.search_sparse(db, part, query, top_k=top_k)

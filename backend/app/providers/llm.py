@@ -82,6 +82,8 @@ class LLMProvider:
             "max_tokens": max_tokens or self.settings.gen_max_tokens,
             "stream": False,
         }
+        if self.settings.gen_disable_thinking:
+            payload["thinking"] = {"type": "disabled"}
 
         last_err: Exception | None = None
         async with self._semaphore:
@@ -166,6 +168,8 @@ class LLMProvider:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if self.settings.gen_disable_thinking:
+            payload["thinking"] = {"type": "disabled"}
 
         async with self._semaphore:
             for attempt in range(len(_RETRY_DELAYS) + 1):

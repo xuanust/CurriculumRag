@@ -2,18 +2,23 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings, get_settings, now_iso
+from app.core.config import REPO_ROOT, Settings, get_settings, now_iso
 from app.core.errors import AppError
 from app.core.pipeline import ChatPipeline
 from app.db.models import EvalCase, EvalRun
-from app.modules.retriever.index import compute_corpus_hash
+from app.modules.retriever.index import FixedLengthIndexStore, compute_corpus_hash
 from app.schemas.chat import ChatQueryOptions, ChatQueryRequest
 from app.schemas.eval import EvalRunRequest
+
+if str(REPO_ROOT / "eval" / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "eval" / "scripts"))
 
 
 def _sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -23,6 +28,40 @@ def _sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
             continue
         out[k] = v
     return out
+
+
+def _map_config_to_overrides(cfg: Any, fixed_store: FixedLengthIndexStore | None = None) -> dict[str, Any]:
+    ret = str(cfg.retrieval or "hybrid_rerank")
+    if ret == "dense_only":
+        mode, use_rr = "dense_only", False
+    elif ret in ("hybrid", "hybrid_rrf"):
+        mode, use_rr = "hybrid", False
+    elif ret == "bm25_only":
+        mode, use_rr = "sparse_only", False
+    else:
+        mode, use_rr = "hybrid", True
+    return {
+        "retrieval_mode": mode,
+        "use_rerank": use_rr,
+        "chunking_strategy": str(cfg.chunking or "row_structured"),
+        "fixed_index_store": fixed_store,
+        "verifier_enabled": bool(getattr(cfg, "verifier_enabled", True)),
+        "version_filter_enabled": bool(getattr(cfg, "version_filter_enabled", True)),
+        "credit_constraint_enabled": bool(getattr(cfg, "credit_constraint_enabled", True)),
+        "rewrite_enabled": bool(getattr(cfg, "rewrite_enabled", True)),
+    }
+
+
+def _mean_or_none(vals: list[float | None]) -> float | None:
+    clean = [float(v) for v in vals if v is not None]
+    return round(sum(clean) / len(clean), 4) if clean else None
+
+
+def _percentile(vals: list[int | None], pct: float) -> int | None:
+    clean = sorted(int(v) for v in vals if v is not None and v >= 0)
+    if not clean:
+        return None
+    return clean[min(len(clean) - 1, int(len(clean) * pct))]
 
 
 class EvalService:
@@ -70,27 +109,54 @@ class EvalService:
         db.refresh(run)
 
         pipe = pipeline or ChatPipeline(settings=self.settings)
+        fixed_store: FixedLengthIndexStore | None = None
+        if req.config.chunking == "fixed_length":
+            fixed_store = FixedLengthIndexStore(self.settings)
+            await fixed_store.ensure_built(db, pipe.embed)
+
+        overrides = _map_config_to_overrides(req.config, fixed_store=fixed_store)
+
+        # Optional metrics helper reuse
+        try:
+            from metrics import (
+                compute_citation_hit,
+                compute_uncited_assertion_rate,
+                match_gold_spans,
+            )
+        except Exception:
+            compute_citation_hit = None
+            compute_uncited_assertion_rate = None
+            match_gold_spans = None
+
         latencies: list[int] = []
+        ttfts: list[int | None] = []
         answered = 0
         refused = 0
+        answerable_total = 0
+        false_refused = 0
         out_of_scope_total = 0
         out_of_scope_refused = 0
+        recalls: list[float | None] = []
+        precisions: list[float | None] = []
+        cite_hits: list[float | None] = []
+        uncited_rates: list[float | None] = []
         failures: list[dict[str, Any]] = []
         by_type: dict[str, dict[str, int]] = {}
 
         for c in cases:
             t0 = time.perf_counter()
             events_data: dict[str, Any] = {}
+            delta_buf: list[str] = []
             qreq = ChatQueryRequest(
                 question=c.question,
                 major=c.major,
                 grade=c.grade,
-                options=ChatQueryOptions(top_k=req.config.rerank_top_n * 5),
+                options=ChatQueryOptions(top_k=max(20, req.config.rerank_top_n * 5)),
             )
-            async for raw_sse in pipe.run_stream(db, qreq):
+            async for raw_sse in pipe.run_stream(db, qreq, eval_overrides=overrides):
                 for block in raw_sse.strip().split("\n\n"):
                     ev_name = ""
-                    ev_data = {}
+                    ev_data: dict[str, Any] = {}
                     for ln in block.splitlines():
                         if ln.startswith("event:"):
                             ev_name = ln[6:].strip()
@@ -99,13 +165,21 @@ class EvalService:
                                 ev_data = json.loads(ln[5:].strip())
                             except json.JSONDecodeError:
                                 ev_data = {}
-                    if ev_name:
+                    if ev_name == "delta":
+                        delta_buf.append(str(ev_data.get("text") or ""))
+                    elif ev_name:
                         events_data[ev_name] = ev_data
 
             lat = int((time.perf_counter() - t0) * 1000)
             latencies.append(lat)
             done = events_data.get("done") or {}
+            ttfts.append(done.get("first_token_ms"))
             status = done.get("status", "error")
+            answer_txt = "".join(delta_buf).strip()
+            citations = (events_data.get("citations") or {}).get("citations") or []
+            eval_trace = events_data.get("eval_trace") or {}
+            gold_spans = json.loads(c.gold_spans_json) if c.gold_spans_json else []
+
             tstats = by_type.setdefault(c.question_type, {"total": 0, "answered": 0, "refused": 0})
             tstats["total"] += 1
             if status == "refused":
@@ -114,6 +188,7 @@ class EvalService:
             elif status in ("answered", "degraded"):
                 answered += 1
                 tstats["answered"] += 1
+
             if c.question_type == "out_of_scope":
                 out_of_scope_total += 1
                 if status == "refused":
@@ -126,10 +201,21 @@ class EvalService:
                             "reason": f"范围外问题未拒答 (status={status})",
                         }
                     )
+            else:
+                answerable_total += 1
+                if status == "refused":
+                    false_refused += 1
+                if match_gold_spans is not None and gold_spans:
+                    rec, prec = match_gold_spans(
+                        eval_trace.get("final_chunks") or [], gold_spans
+                    )
+                    recalls.append(rec)
+                    precisions.append(prec)
+                if compute_citation_hit is not None and citations:
+                    cite_hits.append(compute_citation_hit(answer_txt, citations, gold_spans))
+                if compute_uncited_assertion_rate is not None and status in ("answered", "degraded"):
+                    uncited_rates.append(compute_uncited_assertion_rate(answer_txt))
 
-        lat_sorted = sorted(latencies)
-        p50 = lat_sorted[len(lat_sorted) // 2] if lat_sorted else 0
-        p95 = lat_sorted[min(len(lat_sorted) - 1, int(len(lat_sorted) * 0.95))] if lat_sorted else 0
         overall = {
             "total": len(cases),
             "answered": answered,
@@ -137,8 +223,17 @@ class EvalService:
             "refusal_accuracy": round(out_of_scope_refused / out_of_scope_total, 4)
             if out_of_scope_total
             else None,
-            "latency_p50_ms": p50,
-            "latency_p95_ms": p95,
+            "false_refusal_rate": round(false_refused / answerable_total, 4)
+            if answerable_total
+            else None,
+            "context_recall": _mean_or_none(recalls),
+            "context_precision": _mean_or_none(precisions),
+            "citation_hit_rate": _mean_or_none(cite_hits),
+            "uncited_assertion_rate": _mean_or_none(uncited_rates),
+            "ttft_p50_ms": _percentile(ttfts, 0.50),
+            "ttft_p95_ms": _percentile(ttfts, 0.95),
+            "latency_p50_ms": _percentile(latencies, 0.50),
+            "latency_p95_ms": _percentile(latencies, 0.95),
             "failures": failures,
         }
         run.metrics_json = json.dumps(overall, ensure_ascii=False)

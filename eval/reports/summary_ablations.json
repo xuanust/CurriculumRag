@@ -1,0 +1,240 @@
+{
+  "E3": {
+    "ablation": "E3_credit_constraint",
+    "credit_constraint_on": {
+      "samples": 40,
+      "matched": 30,
+      "ambiguous": 0,
+      "missed": 10,
+      "mismatch_or_ambig_rate": 0.25,
+      "false_uncovered_rate": 0.25
+    },
+    "credit_constraint_off": {
+      "samples": 40,
+      "matched": 30,
+      "ambiguous": 0,
+      "missed": 10,
+      "mismatch_or_ambig_rate": 0.25,
+      "false_uncovered_rate": 0.25
+    }
+  },
+  "E4": {
+    "ablation": "E4_version_filter",
+    "version_filter_on": {
+      "accuracy": 1.0,
+      "top1_right_grade_rate": 1.0,
+      "total": 10,
+      "details": [
+        {
+          "case_uid": "E4-01",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "该课程为3学分[1]。"
+        },
+        {
+          "case_uid": "E4-02",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《C语言程序设计》为2学分[1]。"
+        },
+        {
+          "case_uid": "E4-03",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "该课程为3.5学分[1]。"
+        },
+        {
+          "case_uid": "E4-04",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《数据结构》为4学分[1]。"
+        },
+        {
+          "case_uid": "E4-05",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《计算机网络》为3.5学分[1]。"
+        },
+        {
+          "case_uid": "E4-06",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《计算机网络》为4学分[1]。"
+        },
+        {
+          "case_uid": "E4-07",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《软件系统分析与设计》为2.5学分[1]。"
+        },
+        {
+          "case_uid": "E4-08",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "该课程为2学分[1]。"
+        },
+        {
+          "case_uid": "E4-09",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《毕业设计》为10学分[1]。"
+        },
+        {
+          "case_uid": "E4-10",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《毕业设计》为14学分[2]。"
+        }
+      ]
+    },
+    "version_filter_off": {
+      "accuracy": 1.0,
+      "top1_right_grade_rate": 0.5,
+      "total": 10,
+      "details": [
+        {
+          "case_uid": "E4-01",
+          "correct": true,
+          "top_chunk_right_grade": false,
+          "status": "answered",
+          "answer_snippet": "《C语言程序设计》在2020级培养方案中为3学分，总学时为32+30，开课学期为一秋[2]。"
+        },
+        {
+          "case_uid": "E4-02",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《C语言程序设计》在2024级培养方案中为2学分[1]。"
+        },
+        {
+          "case_uid": "E4-03",
+          "correct": true,
+          "top_chunk_right_grade": false,
+          "status": "answered",
+          "answer_snippet": "《数据结构》在2020版培养方案中为3.5学分[2]。"
+        },
+        {
+          "case_uid": "E4-04",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《数据结构》在2024级培养方案中为4学分[1]。"
+        },
+        {
+          "case_uid": "E4-05",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "依据2020版培养方案，软件工程专业《计算机网络》课程为3.5学分，总学时为48+15，开课学期为二秋[1]。"
+        },
+        {
+          "case_uid": "E4-06",
+          "correct": true,
+          "top_chunk_right_grade": false,
+          "status": "answered",
+          "answer_snippet": "《计算机网络》在2024级培养方案中为4学分[2]。"
+        },
+        {
+          "case_uid": "E4-07",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《软件系统分析与设计》在2020级培养方案中学分为2.5，总学时为24+30，开课学期为三秋[1]。"
+        },
+        {
+          "case_uid": "E4-08",
+          "correct": true,
+          "top_chunk_right_grade": false,
+          "status": "answered",
+          "answer_snippet": "《软件系统分析与设计》在2024级培养方案中为2学分[2]。"
+        },
+        {
+          "case_uid": "E4-09",
+          "correct": true,
+          "top_chunk_right_grade": true,
+          "status": "answered",
+          "answer_snippet": "《毕业设计》在2020级培养方案中为10学分[1]；在2024级培养方案中为14学分[3]。"
+        },
+        {
+          "case_uid": "E4-10",
+          "correct": true,
+          "top_chunk_right_grade": false,
+          "status": "answered",
+          "answer_snippet": "《毕业设计》在2024级培养方案中为14学分[3]；在2020级培养方案中为10学分[1]。"
+        }
+      ]
+    }
+  },
+  "E5": {
+    "ablation": "E5_assertion_verifier",
+    "verifier_on": {
+      "total": 40,
+      "answered": 19,
+      "refused": 21,
+      "faithfulness": 0.8889,
+      "answer_relevancy": 1.0,
+      "context_precision": 0.95,
+      "context_recall": 1.0,
+      "key_element_hit_rate": 0.4211,
+      "refusal_accuracy": 1.0,
+      "refusal_wording_compliance": 1.0,
+      "false_refusal_rate": 0.05,
+      "citation_hit_rate": 1.0,
+      "uncited_assertion_rate": 0.0263,
+      "credit_consistency_rate": null,
+      "baseline_missing_degrade_rate": null,
+      "cross_version_accuracy": null,
+      "ttft_p50_ms": 4299,
+      "ttft_p95_ms": 5590,
+      "latency_p50_ms": 2570,
+      "latency_p95_ms": 7366
+    },
+    "verifier_off": {
+      "total": 40,
+      "answered": 20,
+      "refused": 20,
+      "faithfulness": 0.9,
+      "answer_relevancy": 0.9875,
+      "context_precision": 0.95,
+      "context_recall": 1.0,
+      "key_element_hit_rate": 0.45,
+      "refusal_accuracy": 1.0,
+      "refusal_wording_compliance": 1.0,
+      "false_refusal_rate": 0.0,
+      "citation_hit_rate": 1.0,
+      "uncited_assertion_rate": 0.0,
+      "credit_consistency_rate": null,
+      "baseline_missing_degrade_rate": null,
+      "cross_version_accuracy": null,
+      "ttft_p50_ms": 3843,
+      "ttft_p95_ms": 5262,
+      "latency_p50_ms": 2938,
+      "latency_p95_ms": 4959
+    }
+  },
+  "E6": {
+    "ablation": "E6_coreference_rewrite",
+    "rewrite_on": {
+      "total": 15,
+      "rewrite_applied_rate": 0.6667,
+      "context_recall": 0.6667,
+      "context_precision": 0.1111
+    },
+    "rewrite_off": {
+      "total": 15,
+      "rewrite_applied_rate": 0.0,
+      "context_recall": 0.0,
+      "context_precision": 0.0
+    }
+  }
+}

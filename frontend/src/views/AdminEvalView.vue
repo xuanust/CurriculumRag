@@ -89,9 +89,34 @@
           <template #default="{ row }">{{ row.config?.chunking || '-' }}</template>
         </el-table-column>
         <el-table-column prop="case_count" label="题数" width="70" />
-        <el-table-column label="拒答准确率" width="105">
+        <el-table-column label="忠实度" width="90">
+          <template #default="{ row }">
+            {{ formatPct(row.overall?.faithfulness) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="精确率" width="85">
+          <template #default="{ row }">
+            {{ formatPct(row.overall?.context_precision) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="召回率" width="85">
+          <template #default="{ row }">
+            {{ formatPct(row.overall?.context_recall) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="拒答准确率" width="100">
           <template #default="{ row }">
             {{ formatPct(row.overall?.refusal_accuracy) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="误拒率" width="85">
+          <template #default="{ row }">
+            {{ formatPct(row.overall?.false_refusal_rate) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="引用命中" width="90">
+          <template #default="{ row }">
+            {{ formatPct(row.overall?.citation_hit_rate) }}
           </template>
         </el-table-column>
         <el-table-column label="P50 延迟" width="95">
@@ -177,12 +202,12 @@ const runForm = reactive({
 })
 
 const presets = [
-  { label: '混合+重排 × 行结构化', code: 'exp-hybrid-rerank-row', retrieval: 'hybrid_rerank', chunking: 'row_structured' },
-  { label: '混合+重排 × 固定长度', code: 'exp-hybrid-rerank-fixed', retrieval: 'hybrid_rerank', chunking: 'fixed_length' },
-  { label: '混合RRF × 行结构化', code: 'exp-hybrid-rrf-row', retrieval: 'hybrid_rrf', chunking: 'row_structured' },
-  { label: '混合RRF × 固定长度', code: 'exp-hybrid-rrf-fixed', retrieval: 'hybrid_rrf', chunking: 'fixed_length' },
-  { label: '纯BM25 × 行结构化', code: 'exp-bm25-row', retrieval: 'bm25_only', chunking: 'row_structured' },
-  { label: '纯BM25 × 固定长度', code: 'exp-bm25-fixed', retrieval: 'bm25_only', chunking: 'fixed_length' },
+  { label: 'A1 纯稠密×行结构化', code: 'A1-dense-row', retrieval: 'dense_only', chunking: 'row_structured' },
+  { label: 'A2 纯稠密×定长512', code: 'A2-dense-fixed512', retrieval: 'dense_only', chunking: 'fixed_length' },
+  { label: 'B1 混合×行结构化', code: 'B1-hybrid-row', retrieval: 'hybrid_rrf', chunking: 'row_structured' },
+  { label: 'B2 混合×定长512', code: 'B2-hybrid-fixed512', retrieval: 'hybrid_rrf', chunking: 'fixed_length' },
+  { label: 'C1 混合+重排×行结构化(生产)', code: 'C1-hybrid-rerank-row', retrieval: 'hybrid_rerank', chunking: 'row_structured' },
+  { label: 'C2 混合+重排×定长512', code: 'C2-hybrid-rerank-fixed512', retrieval: 'hybrid_rerank', chunking: 'fixed_length' },
 ]
 
 function applyPreset(p: (typeof presets)[number]) {

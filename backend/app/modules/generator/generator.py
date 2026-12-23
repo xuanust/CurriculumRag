@@ -4,7 +4,11 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 from app.core.config import Settings, get_settings
-from app.core.prompts import CREDIT_NARRATE_PROMPT, GENERATE_MAIN_PROMPT
+from app.core.prompts import (
+    CREDIT_NARRATE_PROMPT,
+    CREDIT_NARRATE_RULES_ADDON,
+    GENERATE_MAIN_PROMPT,
+)
 from app.modules.generator.context_builder import BuiltContext
 from app.providers.llm import LLMProvider, LLMResponse
 
@@ -36,6 +40,8 @@ class Generator:
             credit_result=credit_result_text or "（无）",
             question=question,
         )
+        if credit_result_text:
+            prompt = prompt + CREDIT_NARRATE_RULES_ADDON
         return [{"role": "user", "content": prompt}]
 
     async def stream_answer(

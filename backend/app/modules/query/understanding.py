@@ -35,7 +35,9 @@ _YEAR_RE = re.compile(r"(20\d{2})\s*[级版年]?")
 
 _CREDIT_RE = re.compile(r"(还差|已修|够不够|差了|差多少|修满没有|我的学分|成绩单)")
 _OUT_OF_SCOPE_RE = re.compile(
-    r"(选课规划|该选什么|推荐课程|排课表|排一下.*课表|保研|绩点排名|能不能毕业|学位授予|授予学位|能否毕业|替代课|免修审批)"
+    r"(选课规划|该选什么|推荐课程|推荐选|排课表|排一下.*课表|保研|绩点排名|"
+    r"能不能毕业|能毕业吗|能否毕业|学位授予|授予学位|拿到学位|达标了吗|判定.*达标|"
+    r"替代课|免修审批|哪位老师|哪个老师|给分高|工资最高|哪家公司)"
 )
 _CONDITION_RE = re.compile(
     r"(?:条件|资格|要求|能不能|可以吗|需要什么|前提).*(?:转专业|辅修|重修|免修|降级|实验班|卓越计划)|"
@@ -126,6 +128,7 @@ class QueryUnderstanding:
         major: str,
         grade: int | None,
         normalizer: CourseNormalizer | None = None,
+        rewrite_enabled: bool = True,
     ) -> QueryIntent:
         q_clean = question.strip()
         hist = history or []
@@ -141,7 +144,7 @@ class QueryUnderstanding:
         # 1. Coreference rewrite (only when needed & history exists)
         rewritten = q_clean
         rewrite_applied = False
-        if hist and _needs_rewrite(q_clean, has_known_pre):
+        if rewrite_enabled and hist and _needs_rewrite(q_clean, has_known_pre):
             if self.llm.available:
                 hist_text = "\n".join(
                     f"{'用户' if m['role'] == 'user' else '助手'}：{m['content'][:200]}"
@@ -153,7 +156,7 @@ class QueryUnderstanding:
                         resp = await self.llm.chat(
                             [{"role": "user", "content": prompt}],
                             temperature=0.0,
-                            max_tokens=512,
+                            max_tokens=1024,
                             timeout_read=self.settings.rewrite_timeout,
                         )
                         lines = [ln.strip() for ln in (resp.content or "").splitlines() if ln.strip()]
@@ -189,7 +192,7 @@ class QueryUnderstanding:
                             }
                         ],
                         temperature=0.0,
-                        max_tokens=16,
+                        max_tokens=512,
                         timeout_read=self.settings.rewrite_timeout,
                     )
                     lbl = resp.content.strip().lower()
@@ -210,7 +213,11 @@ class QueryUnderstanding:
         unknown_entity = False
         if grade is not None:
             entities = norm.normalize(rewritten, grade, major=major, mode="qa")
-            unknown_entity = any(e.method == "none" for e in entities)
+            unknown_entity = (
+                any(e.method == "none" for e in entities)
+                if intent not in ("credit", "out_of_scope")
+                else False
+            )
 
         m_yr = _YEAR_RE.search(rewritten)
         version_override = int(m_yr.group(1)) if m_yr else None

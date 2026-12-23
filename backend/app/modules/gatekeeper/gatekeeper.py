@@ -83,8 +83,13 @@ class Gatekeeper:
         version_ref: VersionRef,
         *,
         used_rerank: bool,
+        entity_strict: bool | None = None,
+        allow_text_entity_match: bool = False,
+        has_credit_result: bool = False,
     ) -> GateDecision:
         scope = f"{version_ref.major}{version_ref.grade}版培养方案"
+        if has_credit_result:
+            return GateDecision(allowed=True, searched_scope=scope)
         if not candidates:
             return GateDecision(
                 allowed=False,
@@ -101,7 +106,14 @@ class Gatekeeper:
             )
 
         # Entity coverage check first when question explicitly targets an entity
-        if self.settings.gate1_entity_strict:
+        strict_entity = (
+            self.settings.gate1_entity_strict
+            if entity_strict is None
+            else entity_strict
+        )
+        known_codes = {e.course_code for e in intent.entities if e.course_code}
+        exact_code_covered = False
+        if strict_entity:
             if intent.unknown_entity:
                 unknowns = [e.surface for e in intent.entities if e.method == "none"]
                 ent_name = unknowns[0] if unknowns else "该课程"
@@ -116,10 +128,20 @@ class Gatekeeper:
                     searched_scope=scope,
                 )
 
-            known_codes = {e.course_code for e in intent.entities if e.course_code}
             if known_codes:
                 recalled_codes = {c.course_code for c in candidates if c.course_code}
                 missing = known_codes - recalled_codes
+                if missing and allow_text_entity_match:
+                    all_text = "\n".join(c.text for c in candidates)
+                    missing = {
+                        code
+                        for code in missing
+                        if code not in all_text
+                        and not any(
+                            e.course_code == code and e.surface and e.surface in all_text
+                            for e in intent.entities
+                        )
+                    }
                 if missing:
                     miss_match = next(
                         (e for e in intent.entities if e.course_code in missing), None
@@ -135,6 +157,16 @@ class Gatekeeper:
                         suggestion="请核对课程名称或切换培养方案版本。",
                         searched_scope=scope,
                     )
+                exact_code_covered = True
+        elif known_codes:
+            recalled_codes = {c.course_code for c in candidates if c.course_code}
+            exact_code_covered = known_codes.issubset(recalled_codes)
+
+        min_score = (
+            min(self.settings.gate1_min_score, 0.12)
+            if exact_code_covered
+            else self.settings.gate1_min_score
+        )
 
         # Relevance score threshold (never use max-scaled BM25)
         if used_rerank:
@@ -142,7 +174,7 @@ class Gatekeeper:
                 (c.rerank_score for c in candidates if c.rerank_score is not None),
                 default=0.0,
             )
-            if top_rerank < self.settings.gate1_min_score:
+            if top_rerank < min_score:
                 return GateDecision(
                     allowed=False,
                     action="refuse",
@@ -156,7 +188,7 @@ class Gatekeeper:
             top_bm25 = max((c.bm25_raw_score for c in candidates), default=0.0)
             # In no_rerank fallback, accept if either dense >= min_score or raw BM25 >= bm25_min_raw_score
             if (
-                top_dense < self.settings.gate1_min_score
+                top_dense < min_score
                 and top_bm25 < self.settings.bm25_min_raw_score
             ):
                 return GateDecision(

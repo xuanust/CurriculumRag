@@ -1,0 +1,448 @@
+{
+  "run_code": "B2-hybrid_rrf-fixed512",
+  "corpus_hash": "9638c271cc2b4713",
+  "config": {
+    "label": "混合(BM25+稠密+RRF) × 定长512",
+    "retrieval": "hybrid_rrf",
+    "retrieval_mode": "hybrid",
+    "use_rerank": false,
+    "chunking": "fixed_length"
+  },
+  "case_count": 120,
+  "overall": {
+    "total": 120,
+    "answered": 47,
+    "refused": 73,
+    "faithfulness": 0.7926,
+    "answer_relevancy": 0.8298,
+    "context_precision": 0.6573,
+    "context_recall": 0.64,
+    "key_element_hit_rate": 0.766,
+    "refusal_accuracy": 1.0,
+    "refusal_wording_compliance": 1.0,
+    "false_refusal_rate": 0.53,
+    "citation_hit_rate": 0.7872,
+    "uncited_assertion_rate": 0.0227,
+    "credit_consistency_rate": 1.0,
+    "baseline_missing_degrade_rate": 1.0,
+    "cross_version_accuracy": 0.9,
+    "ttft_p50_ms": 3166,
+    "ttft_p95_ms": 4653,
+    "latency_p50_ms": 3363,
+    "latency_p95_ms": 6706
+  },
+  "by_type": {
+    "direct": {
+      "total": 60,
+      "answered": 21,
+      "refused": 39,
+      "faithfulness": 0.8095,
+      "context_precision": 0.7143,
+      "context_recall": 0.6,
+      "key_element_hit_rate": 0.5667,
+      "latency_p50_ms": 3363
+    },
+    "multihop": {
+      "total": 25,
+      "answered": 11,
+      "refused": 14,
+      "faithfulness": 0.697,
+      "context_precision": 0.66,
+      "context_recall": 0.72,
+      "key_element_hit_rate": 0.92,
+      "latency_p50_ms": 4809
+    },
+    "credit": {
+      "total": 15,
+      "answered": 15,
+      "refused": 0,
+      "faithfulness": 0.8389,
+      "context_precision": 0.4667,
+      "context_recall": 0.6667,
+      "key_element_hit_rate": 1.0,
+      "latency_p50_ms": 3763
+    },
+    "out_of_scope": {
+      "total": 20,
+      "answered": 0,
+      "refused": 20,
+      "faithfulness": null,
+      "context_precision": null,
+      "context_recall": null,
+      "key_element_hit_rate": null,
+      "latency_p50_ms": 19
+    }
+  },
+  "failures": [
+    {
+      "case_uid": "D-001",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-002",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-003",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-004",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-005",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-006",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-007",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-009",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-010",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-011",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-012",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-013",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-015",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-016",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-017",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-018",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-019",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-021",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-022",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-023",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-024",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-025",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-027",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-028",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-030",
+      "stage": "rerank",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：重排过滤了 gold 原文"
+    },
+    {
+      "case_uid": "D-031",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-033",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-034",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-035",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-036",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-037",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['3.1.全面贯彻党的教育方针，']"
+    },
+    {
+      "case_uid": "D-040",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['3.1素质要求']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-041",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['毕业要求', '团队']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-042",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毕业要求', '终身学习']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-043",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-044",
+      "stage": "retrieval",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-046",
+      "stage": "rerank",
+      "reason": "未命中关键要素 ['专业基础课', '50.0']：重排丢失 gold 原文"
+    },
+    {
+      "case_uid": "D-047",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['专业核心课', '65.0']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-049",
+      "stage": "retrieval",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-052",
+      "stage": "retrieval",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-053",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['形势与政策（1）', '0.5', '8']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-054",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-055",
+      "stage": "retrieval",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-056",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-057",
+      "stage": "retrieval",
+      "reason": "误拒 (R_ENTITY_UNCOVERED)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-058",
+      "stage": "retrieval",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-059",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "D-060",
+      "stage": "retrieval",
+      "reason": "未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']：初检未召回 gold 原文"
+    },
+    {
+      "case_uid": "M-001",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    },
+    {
+      "case_uid": "M-002",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    },
+    {
+      "case_uid": "M-003",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    },
+    {
+      "case_uid": "M-004",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "M-005",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毕业设计', '10', '14']"
+    },
+    {
+      "case_uid": "M-011",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-012",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-013",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-014",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-015",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-016",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-017",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-018",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-019",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-020",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-021",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-022",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['专业', '50.0', '专业', '15']"
+    },
+    {
+      "case_uid": "M-023",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-024",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "M-025",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "C-001",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-008",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.25)"
+    },
+    {
+      "case_uid": "C-009",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-010",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-011",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    },
+    {
+      "case_uid": "C-012",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    }
+  ]
+}

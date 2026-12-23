@@ -76,13 +76,15 @@ class HybridRetriever:
         query: str,
         *,
         major: str,
-        grade: int,
+        grade: int | None,
         include_unanswerable: bool = False,
         retrieval_mode: str = "hybrid",  # hybrid | dense_only | sparse_only
         top_k: int | None = None,
         entity_codes: list[str] | None = None,
+        index_manager_override: Any | None = None,
     ) -> RetrieveResult:
-        part = self.index_manager.get_partition(
+        idx_mgr = index_manager_override or self.index_manager
+        part = idx_mgr.get_partition(
             db, major, grade, include_unanswerable=include_unanswerable
         )
         if not part.chunks:
@@ -104,7 +106,7 @@ class HybridRetriever:
             else:
                 try:
                     qvec = await self.embed_provider.embed_query(query)
-                    dense_hits = self.index_manager.search_dense(
+                    dense_hits = idx_mgr.search_dense(
                         part, qvec, top_k=self.settings.top_k_dense
                     )
                 except ProviderError as exc:
@@ -116,7 +118,7 @@ class HybridRetriever:
         # 2. Sparse channel
         if retrieval_mode in ("hybrid", "sparse_only"):
             try:
-                sparse_hits = self.index_manager.search_sparse(
+                sparse_hits = idx_mgr.search_sparse(
                     db, part, query, top_k=self.settings.top_k_sparse
                 )
             except Exception as exc:

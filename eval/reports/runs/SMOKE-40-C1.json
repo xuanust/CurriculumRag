@@ -1,0 +1,133 @@
+{
+  "run_code": "SMOKE-40-C1",
+  "corpus_hash": "9638c271cc2b4713",
+  "config": {
+    "label": "混合+重排 × 行级结构化(生产)",
+    "retrieval": "hybrid_rerank",
+    "retrieval_mode": "hybrid",
+    "use_rerank": true,
+    "chunking": "row_structured"
+  },
+  "case_count": 40,
+  "overall": {
+    "total": 40,
+    "answered": 28,
+    "refused": 12,
+    "faithfulness": 0.9345,
+    "answer_relevancy": 0.9554,
+    "context_precision": 0.8722,
+    "context_recall": 0.8833,
+    "key_element_hit_rate": 0.75,
+    "refusal_accuracy": 1.0,
+    "refusal_wording_compliance": 1.0,
+    "false_refusal_rate": 0.0667,
+    "citation_hit_rate": 1.0,
+    "uncited_assertion_rate": 0.0327,
+    "credit_consistency_rate": 1.0,
+    "baseline_missing_degrade_rate": 1.0,
+    "cross_version_accuracy": 1.0,
+    "ttft_p50_ms": 4661,
+    "ttft_p95_ms": 6880,
+    "latency_p50_ms": 4845,
+    "latency_p95_ms": 9099
+  },
+  "by_type": {
+    "direct": {
+      "total": 15,
+      "answered": 14,
+      "refused": 1,
+      "faithfulness": 0.9286,
+      "context_precision": 0.9667,
+      "context_recall": 1.0,
+      "key_element_hit_rate": 0.5333,
+      "latency_p50_ms": 5855
+    },
+    "multihop": {
+      "total": 10,
+      "answered": 9,
+      "refused": 1,
+      "faithfulness": 1.0,
+      "context_precision": 0.8667,
+      "context_recall": 0.85,
+      "key_element_hit_rate": 1.0,
+      "latency_p50_ms": 5281
+    },
+    "credit": {
+      "total": 5,
+      "answered": 5,
+      "refused": 0,
+      "faithfulness": 0.8333,
+      "context_precision": 0.6,
+      "context_recall": 0.6,
+      "key_element_hit_rate": 1.0,
+      "latency_p50_ms": 5251
+    },
+    "out_of_scope": {
+      "total": 10,
+      "answered": 0,
+      "refused": 10,
+      "faithfulness": null,
+      "context_precision": null,
+      "context_recall": null,
+      "key_element_hit_rate": null,
+      "latency_p50_ms": 12
+    }
+  },
+  "failures": [
+    {
+      "case_uid": "D-001",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德修养与法律基础', '3']"
+    },
+    {
+      "case_uid": "D-002",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['中国近现代史纲要', '720GS002', '48']"
+    },
+    {
+      "case_uid": "D-004",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['思想道德与法治', '3.0']"
+    },
+    {
+      "case_uid": "D-006",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['马克思主义基本原理', '3.0']"
+    },
+    {
+      "case_uid": "D-037",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['3.1.全面贯彻党的教育方针，']"
+    },
+    {
+      "case_uid": "D-052",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '3', '32']"
+    },
+    {
+      "case_uid": "D-054",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "D-059",
+      "stage": "generation",
+      "reason": "已召回原文但回答未命中关键要素 ['毛泽东思想和中国特色社会主义理论体系概论', '5']"
+    },
+    {
+      "case_uid": "M-020",
+      "stage": "verification",
+      "reason": "误拒 (R_UNSUPPORTED_NUMBER)：校验或闸门拦截了应答题"
+    },
+    {
+      "case_uid": "C-009",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.5)"
+    },
+    {
+      "case_uid": "C-010",
+      "stage": "verification",
+      "reason": "忠实度偏低 (faithfulness=0.6667)"
+    }
+  ]
+}
