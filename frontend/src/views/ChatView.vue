@@ -59,11 +59,15 @@
 
         <div v-if="studentStore.creditSummary" class="credit-link-box">
           <div class="credit-link-top">
-            <span>已关联个人成绩（{{ studentStore.creditSummary.total_earned }} 学分）</span>
+            <span>
+              已关联成绩（{{ studentStore.creditSummary.total_earned }} 学分<template v-if="studentStore.creditSummary.gpa_summary?.weighted_gpa !== null && studentStore.creditSummary.gpa_summary?.weighted_gpa !== undefined">
+                · GPA {{ studentStore.creditSummary.gpa_summary.weighted_gpa }}
+              </template>）
+            </span>
             <router-link to="/credit" class="mini-link">查看分析</router-link>
           </div>
           <el-checkbox v-model="studentStore.attachCreditToChat" size="small">
-            提问时携带个人学分上下文
+            提问时携带个人学分与成绩上下文
           </el-checkbox>
         </div>
       </div>
@@ -128,7 +132,7 @@
           </p>
           <div class="demo-grid">
             <div
-              v-for="demo in demoPrompts"
+              v-for="demo in displayedPrompts"
               :key="demo.title"
               class="demo-card"
               @click="useDemoPrompt(demo.question)"
@@ -334,6 +338,19 @@
 
       <!-- Composer -->
       <div class="composer-box">
+        <div v-if="studentStore.creditSummary && studentStore.attachCreditToChat" class="quick-ask-bar">
+          <span class="quick-ask-label">学业分析快捷问：</span>
+          <el-tag
+            v-for="qp in personalPrompts"
+            :key="qp.title"
+            size="small"
+            class="quick-ask-chip"
+            effect="plain"
+            @click="useDemoPrompt(qp.question)"
+          >
+            {{ qp.title }}
+          </el-tag>
+        </div>
         <div class="composer-controls">
           <el-checkbox v-model="includeEvidenceOnly" size="small">
             仅返回原文证据（跳过生成）
@@ -375,12 +392,13 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Loading, Plus } from '@element-plus/icons-vue'
 import EvidenceDrawer from '@/components/EvidenceDrawer.vue'
 import { apiFetch } from '@/api/http'
 import { streamChatQuery } from '@/api/sse'
+import { renderMarkdownHtml } from '@/utils/markdown'
 import { useAdminStore } from '@/stores/admin'
 import { useStudentStore, type LocalSessionItem } from '@/stores/student'
 import type { CitationCard, SessionDetailResponse, VerifyPayload } from '@/types/api'
@@ -421,6 +439,34 @@ let abortCtrl: AbortController | null = null
 const drawerVisible = ref(false)
 const drawerChunkId = ref<number | null>(null)
 
+const personalPrompts = [
+  {
+    tag: '已修课程',
+    title: '个性选修已修课程',
+    question: '我的个性选修学过的课都有哪些？',
+  },
+  {
+    tag: '可选修读课程',
+    title: '还可以修哪些个性选修课',
+    question: '我还可以修读的个性选修课程有哪些？',
+  },
+  {
+    tag: '通识类别缺口',
+    title: '通识还需修哪个类别',
+    question: '我的通识教育课程还需修读哪个类别的？',
+  },
+  {
+    tag: 'GPA 与挂科',
+    title: '分析成绩、绩点与挂科',
+    question: '分析一下我的成绩、绩点（GPA）和挂科情况',
+  },
+  {
+    tag: '未修必修对照',
+    title: '还需修读的必修与缺口',
+    question: '对照培养方案，我还有哪些必修课和学分缺口需要修读？',
+  },
+]
+
 const demoPrompts = [
   {
     tag: '单课精准查询',
@@ -448,6 +494,12 @@ const demoPrompts = [
     question: '帮我排一下大二的选课课表',
   },
 ]
+
+const displayedPrompts = computed(() =>
+  studentStore.creditSummary && studentStore.attachCreditToChat
+    ? [...personalPrompts, ...demoPrompts.slice(0, 2)]
+    : demoPrompts,
+)
 
 function scrollToBottom() {
   nextTick(() => {
@@ -737,22 +789,8 @@ function getCompareColumns(msg: UIMessage): CompareCol[] | null {
   return cols
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
 function formatAnswerHtml(text: string): string {
-  const escaped = escapeHtml(text || '')
-  const withCites = escaped.replace(
-    /\[(\d+)\]/g,
-    '<button type="button" class="cite-sup" data-cite-idx="$1">[$1]</button>',
-  )
-  return withCites.replace(/\n/g, '<br/>')
+  return renderMarkdownHtml(text || '')
 }
 
 function openEvidence(chunkId: number) {
@@ -1068,6 +1106,130 @@ function handleCitationClickDelegate(ev: MouseEvent) {
   color: #1e293b;
 }
 
+.answer-html :deep(.md-h1) {
+  font-size: 17px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 12px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 2px solid #cbd5e1;
+}
+
+.answer-html :deep(.md-h2) {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #1e3a8a;
+  margin: 12px 0 6px;
+}
+
+.answer-html :deep(.md-h3),
+.answer-html :deep(.md-h4) {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 10px 0 6px;
+  padding-left: 8px;
+  border-left: 3px solid #3b82f6;
+}
+
+.answer-html :deep(.md-p) {
+  margin: 6px 0;
+}
+
+.answer-html :deep(.md-quote) {
+  margin: 8px 0;
+  padding: 9px 12px;
+  background: #eff6ff;
+  border-left: 4px solid #2563eb;
+  border-radius: 0 8px 8px 0;
+  color: #1e3a8a;
+  line-height: 1.65;
+}
+
+.answer-html :deep(.md-mark) {
+  background: #fef08a;
+  color: #854d0e;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.answer-html :deep(.md-strong) {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.answer-html :deep(.md-code) {
+  background: #e2e8f0;
+  color: #0f172a;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.answer-html :deep(.md-table-wrap) {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.answer-html :deep(.md-table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.answer-html :deep(.md-table th) {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 700;
+  padding: 8px 10px;
+  border-bottom: 1px solid #cbd5e1;
+  border-right: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+
+.answer-html :deep(.md-table td) {
+  padding: 7px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  border-right: 1px solid #f1f5f9;
+  color: #334155;
+  vertical-align: top;
+}
+
+.answer-html :deep(.md-table th:last-child),
+.answer-html :deep(.md-table td:last-child) {
+  border-right: none;
+}
+
+.answer-html :deep(.md-table tbody tr:nth-child(even)) {
+  background: #f8fafc;
+}
+
+.answer-html :deep(.md-table tbody tr:last-child td) {
+  border-bottom: none;
+}
+
+.answer-html :deep(.md-list) {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.answer-html :deep(.md-list li) {
+  margin: 3px 0;
+}
+
+.answer-html :deep(.md-hr) {
+  border: none;
+  border-top: 1px dashed #cbd5e1;
+  margin: 10px 0;
+}
+
 .refusal-card {
   background: #fef2f2;
   border: 1px solid #fecaca;
@@ -1243,8 +1405,25 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .composer-box {
   border-top: 1px solid #e2e8f0;
-  padding: 12px 24px 14px;
+  padding: 10px 24px 14px;
   background: #ffffff;
+}
+
+.quick-ask-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.quick-ask-label {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.quick-ask-chip {
+  cursor: pointer;
 }
 
 .composer-controls {

@@ -196,7 +196,7 @@
 
       <!-- Reconciliation & Totals Cards -->
       <el-row :gutter="14" style="margin-top: 14px">
-        <el-col :xs="24" :md="8">
+        <el-col :xs="24" :md="6">
           <el-card shadow="never" class="metric-card">
             <div class="metric-label">有效已归集学分（去重且通过）</div>
             <div class="metric-val">{{ summary.total_earned }}</div>
@@ -205,7 +205,20 @@
             </div>
           </el-card>
         </el-col>
-        <el-col :xs="24" :md="16">
+        <el-col :xs="24" :md="6">
+          <el-card shadow="never" class="metric-card">
+            <div class="metric-label">加权平均绩点（GPA，已剔除 P 课程）</div>
+            <div class="metric-val" style="color: #0f766e">
+              {{ summary.gpa_summary?.weighted_gpa ?? '—' }}
+            </div>
+            <div class="metric-sub">
+              加权均分 {{ summary.gpa_summary?.weighted_avg_score ?? '—' }} · 通过
+              {{ summary.gpa_summary?.passed_course_count ?? 0 }} 门 / 未通过
+              {{ summary.gpa_summary?.failed_course_count ?? 0 }} 门
+            </div>
+          </el-card>
+        </el-col>
+        <el-col :xs="24" :md="12">
           <el-card shadow="never" class="metric-card">
             <div class="recon-head">
               <span class="metric-label">§6.4.1 分项学分守恒对账（原始导入 = 已归集 + 待定 + 重修 + 不及格）</span>
@@ -238,6 +251,50 @@
                 <span>守恒误差 diff</span>
                 <strong>{{ summary.reconciliation.diff }}</strong>
               </div>
+            </div>
+          </el-card>
+        </el-col>
+      </el-row>
+
+      <!-- Gen-Ed Passed Categories & Failed Courses -->
+      <el-row
+        v-if="(summary.gen_ed_breakdown?.length || 0) > 0 || (summary.failed_courses?.length || 0) > 0"
+        :gutter="14"
+        style="margin-top: 14px"
+      >
+        <el-col v-if="(summary.gen_ed_breakdown?.length || 0) > 0" :xs="24" :md="12">
+          <el-card shadow="never">
+            <template #header>
+              <span>通识教育已通过类别（不含未通过课程）</span>
+            </template>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px">
+              <el-tag
+                v-for="cat in summary.gen_ed_breakdown"
+                :key="cat.category"
+                type="success"
+                effect="plain"
+              >
+                {{ cat.category }}：{{ cat.earned_credit }} 学分（{{ cat.courses.map((c) => c.course_name).join('、') }}）
+              </el-tag>
+            </div>
+          </el-card>
+        </el-col>
+        <el-col v-if="(summary.failed_courses?.length || 0) > 0" :xs="24" :md="12">
+          <el-card shadow="never" style="border-color: #fecaca">
+            <template #header>
+              <span style="color: #b91c1c">
+                未通过 / 待重修课程（共 {{ summary.failed_courses!.length }} 门，不计入已修学分）
+              </span>
+            </template>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px">
+              <el-tag
+                v-for="fc in summary.failed_courses"
+                :key="`${fc.course_code}-${fc.course_name}`"
+                type="danger"
+                effect="plain"
+              >
+                {{ fc.course_name }}（{{ fc.credit }} 学分 · 成绩 {{ fc.score_raw ?? '未通过' }}）
+              </el-tag>
             </div>
           </el-card>
         </el-col>
@@ -299,8 +356,8 @@
         <template #header>
           <div class="card-header-flex">
             <span>模块学分汇总与选课池缺口对照</span>
-            <el-button type="primary" plain size="small" @click="router.push('/')">
-              带着归集结果前往智能问答追问 →
+            <el-button type="primary" plain size="small" @click="goAskWithTranscript">
+              带着成绩去智能问答分析 →
             </el-button>
           </div>
         </template>
@@ -609,6 +666,11 @@ async function analyzeCurrentRows() {
   } finally {
     analyzing.value = false
   }
+}
+
+function goAskWithTranscript() {
+  studentStore.attachCreditToChat = true
+  router.push('/')
 }
 
 async function applyManualOverrides() {

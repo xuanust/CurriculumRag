@@ -164,7 +164,24 @@ class ChatPipeline:
         history = self.sessions.get_recent_history(db, sess.id, limit_turns=5)
         self.sessions.append_message(db, session=sess, role="user", content=req.question)
 
-        # 2. Query understanding
+        # 2. Query understanding (pass transcript presence to protect personal queries)
+        from app.db.models import StudentTranscript
+
+        effective_hash_probe = (
+            f"uid_{user_id}" if user_id is not None else req.options.student_hash
+        )
+        has_transcript = False
+        if effective_hash_probe and req.options.student_hash:
+            has_transcript = (
+                db.query(StudentTranscript.id)
+                .filter(
+                    StudentTranscript.student_hash == effective_hash_probe,
+                    StudentTranscript.major == major,
+                )
+                .first()
+                is not None
+            )
+
         normalizer = CourseNormalizer(db=db, settings=self.settings)
         intent = await self.query_understanding.understand(
             db,
@@ -174,6 +191,7 @@ class ChatPipeline:
             grade=version_ref.grade,
             normalizer=normalizer,
             rewrite_enabled=rewrite_enabled,
+            has_transcript=has_transcript,
         )
         degraded: list[str] = list(intent.degraded)
 
@@ -246,56 +264,86 @@ class ChatPipeline:
         assert version_ref.grade is not None
         grade = version_ref.grade
 
-        # 5. Credit intent shortcut if student_hash is provided
+        # 5. Personal academic profile injection (credit intent or personal self-reference with stored transcript)
         credit_text = ""
         credit_summary_compact = ""
         expected_credit_nums: list[float] | None = None
-        if intent.intent == "credit" and req.options.student_hash:
+        has_personal_ref = bool(re.search(r"(?:我|我的|本人|自己)", intent.rewritten))
+        if req.options.student_hash and (
+            intent.intent == "credit"
+            or (intent.intent in ("factual", "condition") and has_personal_ref)
+        ):
+            from app.db.models import StudentTranscript
+
             effective_hash = (
                 f"uid_{user_id}" if user_id is not None else req.options.student_hash
             )
-            summary_obj = self.credit_agg.summarize(
-                db, effective_hash, grade=grade, major=major
+            has_records = (
+                db.query(StudentTranscript.id)
+                .filter(
+                    StudentTranscript.student_hash == effective_hash,
+                    StudentTranscript.major == major,
+                )
+                .first()
+                is not None
             )
-            summary = (
-                summary_obj.model_dump()
-                if hasattr(summary_obj, "model_dump")
-                else summary_obj
-            )
-            credit_text = json.dumps(summary, ensure_ascii=False)
-            compact_blob = {
-                "total_earned": summary.get("total_earned"),
-                "modules": [
-                    {
-                        k: m.get(k)
-                        for k in (
-                            "module_code",
-                            "module_name",
-                            "earned_credit",
-                            "required_credit",
-                            "gap",
-                            "baseline_status",
-                        )
-                    }
-                    for m in summary.get("modules", [])
-                ],
-                "warnings": summary.get("warnings"),
-                "reconciliation": summary.get("reconciliation"),
-            }
-            credit_summary_compact = json.dumps(compact_blob, ensure_ascii=False)
-            expected_credit_nums = []
-            def _collect_nums(obj: Any) -> None:
-                if isinstance(obj, bool):
-                    return
-                if isinstance(obj, (int, float)):
-                    expected_credit_nums.append(float(obj))
-                elif isinstance(obj, dict):
-                    for v in obj.values():
-                        _collect_nums(v)
-                elif isinstance(obj, list):
-                    for item in obj:
-                        _collect_nums(item)
-            _collect_nums(summary)
+            if has_records or intent.intent == "credit":
+                profile = self.credit_agg.build_chat_profile(
+                    db,
+                    effective_hash,
+                    grade=grade,
+                    major=major,
+                    question=intent.rewritten,
+                )
+                intent.intent = "credit"
+                # Keep profile compact and untruncated for accurate personal analysis
+                credit_text = json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
+                compact_blob = {
+                    "total_earned": profile.get("total_earned"),
+                    "modules": [
+                        {
+                            k: m.get(k)
+                            for k in (
+                                "module_code",
+                                "module_name",
+                                "earned_credit",
+                                "required_credit",
+                                "gap",
+                                "baseline_status",
+                            )
+                        }
+                        for m in profile.get("modules", [])
+                    ],
+                    "gpa_summary": profile.get("gpa_summary"),
+                    "failed_courses": profile.get("failed_courses"),
+                    "gen_ed_breakdown": profile.get("gen_ed_breakdown"),
+                    "gen_ed_analysis": profile.get("gen_ed_analysis"),
+                    "warnings": profile.get("warnings"),
+                    "reconciliation": profile.get("reconciliation"),
+                }
+                credit_summary_compact = json.dumps(compact_blob, ensure_ascii=False)
+                expected_credit_nums = []
+
+                def _collect_nums(obj: Any) -> None:
+                    if isinstance(obj, bool):
+                        return
+                    if isinstance(obj, (int, float)):
+                        expected_credit_nums.append(float(obj))
+                    elif isinstance(obj, str):
+                        if re.fullmatch(r"\d+(?:\.\d+)?", obj.strip()):
+                            expected_credit_nums.append(float(obj.strip()))
+                        else:
+                            for m_num in re.findall(r"(\d+(?:\.\d+)?)\s*(?:学分|门|个)", obj):
+                                expected_credit_nums.append(float(m_num))
+                    elif isinstance(obj, dict):
+                        for v in obj.values():
+                            _collect_nums(v)
+                    elif isinstance(obj, list):
+                        expected_credit_nums.append(float(len(obj)))
+                        for item in obj:
+                            _collect_nums(item)
+
+                _collect_nums(profile)
 
         # 6. Hybrid retrieval + Rerank
         entity_codes = (
@@ -563,8 +611,11 @@ class ChatPipeline:
             return
 
         full_answer = "".join(chunks_buf).strip()
+        max_cites = (
+            min(6, len(final_candidates)) if intent.intent == "credit" else None
+        )
         cards, cited_pairs = self.citation_builder.build_citations(
-            final_candidates, full_answer
+            final_candidates, full_answer, max_citations=max_cites
         )
 
         # 9. Assertion verification & Gate 2
@@ -577,6 +628,7 @@ class ChatPipeline:
                 grade=grade,
                 normalizer=normalizer,
                 expected_credit_numbers=expected_credit_nums,
+                context_candidates=final_candidates,
             )
             g2 = self.gatekeeper.gate2(verify_res, cards, version_ref)
             verify_payload = verify_res.to_dict()

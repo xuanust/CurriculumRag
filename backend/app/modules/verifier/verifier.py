@@ -181,19 +181,20 @@ class AssertionVerifier:
         self.llm = llm_provider or LLMProvider(self.settings)
 
     def _extract_numeric(self, answer: str) -> list[AssertionItem]:
+        clean = re.sub(r"\*\*|==|`", "", answer)
         out: list[AssertionItem] = []
         for pat, ftype in _NUM_PATTERNS:
-            for m in pat.finditer(answer):
+            for m in pat.finditer(clean):
                 val = _to_number(m.group(1))
                 if val is None:
                     continue
-                prefix_win = answer[max(0, m.start() - 6) : m.start()]
+                prefix_win = clean[max(0, m.start() - 6) : m.start()]
                 if _NUM_NEG_PREFIX_RE.search(prefix_win):
                     continue
-                sent = _sentence_of(answer, m.start())
-                if m.start() > 0 and answer[m.start() - 1] in ('“', '"', '「') and _NUM_NEG_SENT_RE.search(sent):
+                sent = _sentence_of(clean, m.start())
+                if m.start() > 0 and clean[m.start() - 1] in ('“', '"', '「') and _NUM_NEG_SENT_RE.search(sent):
                     continue
-                ctx_win = answer[max(0, m.start() - 3) : min(len(answer), m.end() + 3)]
+                ctx_win = clean[max(0, m.start() - 3) : min(len(clean), m.end() + 3)]
                 hedged = any(h in ctx_win for h in _HEDGE_WORDS)
                 out.append(
                     AssertionItem(
@@ -454,6 +455,7 @@ class AssertionVerifier:
         normalizer: CourseNormalizer | None = None,
         mode: str | None = None,
         expected_credit_numbers: list[float] | None = None,
+        context_candidates: list[Candidate] | None = None,
     ) -> VerifyResult:
         """Run rule + optional model assertion extraction and asymmetric verdict check."""
         eff_mode = mode or self.settings.verifier_mode
@@ -461,24 +463,87 @@ class AssertionVerifier:
         # Credit-mode deterministic verification (§6.4.3)
         if expected_credit_numbers is not None:
             num_assertions = self._extract_numeric(answer)
+            evidence_pool: dict[int, Candidate] = {}
+            for _eid, cand in cited_candidates:
+                evidence_pool[cand.chunk_id] = cand
+            for cand in context_candidates or []:
+                evidence_pool[cand.chunk_id] = cand
+
+            cited_field_vals: dict[str, list[float]] = {}
+            for cand in evidence_pool.values():
+                for ft in ("credit", "hours", "semester", "course_count"):
+                    cited_field_vals.setdefault(ft, []).extend(
+                        _extract_field_values_from_chunk(cand, ft)
+                    )
+                if cand.structured_json:
+                    for _k, _v in cand.structured_json.items():
+                        s_v = str(_v or "")
+                        for ft in ("credit", "hours", "semester", "course_count"):
+                            cited_field_vals.setdefault(ft, []).extend(
+                                _extract_unit_numbers_from_text(s_v, ft)
+                            )
+
+            all_credit_vals = list(dict.fromkeys(round(float(x), 4) for x in expected_credit_numbers))
+            all_credit_vals.extend(
+                round(float(x), 4) for x in cited_field_vals.get("credit", [])
+            )
+            credit_val_set = set(all_credit_vals)
+
+            def _is_credit_sum_or_diff(val: float) -> bool:
+                uniq = sorted(credit_val_set)
+                if len(uniq) > 80:
+                    uniq = [x for x in uniq if x <= 200]
+                for i in range(len(uniq)):
+                    for j in range(i, len(uniq)):
+                        if abs((uniq[i] + uniq[j]) - val) < 0.01:
+                            return True
+                        if abs(abs(uniq[i] - uniq[j]) - val) < 0.01:
+                            return True
+                return False
+
             for a in num_assertions:
-                if a.value is not None and any(
+                in_credit = a.value is not None and any(
                     abs(a.value - exp) < 0.01 for exp in expected_credit_numbers
-                ):
+                )
+                in_cited = a.value is not None and any(
+                    abs(a.value - cv) < 0.01
+                    for cv in cited_field_vals.get(a.field, [])
+                )
+                in_arith = (
+                    a.field == "credit"
+                    and a.value is not None
+                    and _is_credit_sum_or_diff(a.value)
+                )
+                if in_credit or in_cited or in_arith:
                     a.verdict = "supported"
-                else:
+                elif a.field == "credit":
                     a.verdict = "unsupported"
                     a.reason = "credit_number_mismatch"
-            uns_num = sum(1 for a in num_assertions if a.verdict == "unsupported")
+                else:
+                    a.verdict = "weak"
+                    a.reason = "non_credit_count_unmatched"
+
+            uns_num = sum(
+                1 for a in num_assertions if a.field == "credit" and a.verdict == "unsupported"
+            )
+            weak_cnt = sum(1 for a in num_assertions if a.verdict == "weak")
+            weak_ratio = weak_cnt / max(1, len(num_assertions))
             if uns_num > 0:
                 return VerifyResult(
                     assertions=num_assertions,
                     unsupported_numeric=uns_num,
+                    weak_count=weak_cnt,
+                    weak_ratio=weak_ratio,
                     action="refuse",
                     code=R_UNSUPPORTED_NUMBER,
                     banner="转述数字与系统计算结果不一致",
                 )
-            return VerifyResult(assertions=num_assertions, action="pass")
+            return VerifyResult(
+                assertions=num_assertions,
+                weak_count=weak_cnt,
+                weak_ratio=weak_ratio,
+                action="pass",
+            )
 
         num_asr = self._extract_numeric(answer)
         ent_asr = self._extract_entities(

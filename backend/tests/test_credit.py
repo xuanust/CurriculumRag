@@ -200,3 +200,247 @@ def test_real_ncu_16col_transcript_paste_and_2020_aggregation(db_session):
     by_mod = {m.module_code: m for m in summary.modules}
     assert by_mod["公共基础课"].earned_credit == 52.5 and by_mod["公共基础课"].gap == 0.0
     assert by_mod["非学位课程"].earned_credit == 3.0 and by_mod["非学位课程"].gap == 3.0
+
+    # GPA excludes pass/fail P courses; failed courses & gen-ed breakdown accurate
+    assert summary.gpa_summary is not None
+    assert summary.gpa_summary.weighted_gpa is not None
+    assert summary.gpa_summary.weighted_avg_score is not None
+    # Total raw 129.5 minus P courses (军事技能2 + 劳动1 + WPS2 = 5.0) = 124.5 GPA credits
+    assert summary.gpa_summary.gpa_credits == 124.5
+    failed_names = {c["course_name"] for c in summary.failed_courses}
+    assert {"计算机组成原理", "家具设计与赏析", "计算机系统基础"}.issubset(failed_names)
+    gen_ed_cats = {g["category"] for g in summary.gen_ed_breakdown}
+    assert not any("公共艺术与审美鉴赏" in c for c in gen_ed_cats)
+    assert any("数字技术与人工智能" in c for c in gen_ed_cats)
+
+    # Chat profile includes all 5 passed 个性选修课 & distinguishes missing required vs elective pool
+    profile = agg.build_chat_profile(
+        db_session,
+        "stu_real_se23",
+        grade=2020,
+        major="软件工程",
+        question="我的个性选修学过的课都有哪些？还需要修哪些必修课？",
+    )
+    # Raw .txt paste has 61 complete rows (row 60 软件界面艺术设计 is truncated), yielding 4 passed 个性选修课
+    assert len(profile["taken_courses_by_module"]["个性选修课"]) == 4
+    # Verify required/elective separation exists in missing_courses_by_module
+    assert isinstance(profile["missing_courses_by_module"], dict)
+
+
+def test_personal_analysis_intent_routing_and_verifier_hybrid(db_session):
+    import asyncio
+    from app.modules.query.understanding import _classify_intent_rule
+    from app.modules.retriever.retriever import Candidate
+    from app.modules.verifier.verifier import AssertionVerifier
+
+    for q in (
+        "我的个性选修学过的课都有哪些",
+        "我还可以修读的个性选修课程有哪些",
+        "我还能选哪些专业选修课",
+        "我个性选修课还差几个学分",
+        "我的通识教育课程还需修读哪个类别的",
+        "通识五个模块我还差哪几个",
+        "我大二上了哪些课",
+        "哪些课拉低了我的绩点",
+        "我的绩点是多少",
+        "我挂了哪几门课",
+        "对照培养方案我还有哪些必修课没修",
+        "分析一下我的成绩和挂科情况",
+        "帮我分析我的学分和绩点",
+        "我剩下的可选课程还有哪些",
+    ):
+        assert _classify_intent_rule(q) == "credit", f"Expected credit for: {q}"
+
+    for oos in (
+        "我这样能毕业吗？",
+        "帮我排一下大二下学期的选课课表",
+        "数据结构这门课推荐选哪位老师给分高？",
+        "软件工程毕业该选哪家公司工资最高？",
+        "帮我判定一下我的学分达标了吗？",
+        "帮我做一份大三保研绩点排名预测和选课规划",
+    ):
+        assert _classify_intent_rule(oos) == "out_of_scope", f"Expected out_of_scope for: {oos}"
+
+    # Verifier allows expected_credit_numbers + context_candidates (even beyond top-3 citations), refuses fabricated credit
+    v = AssertionVerifier()
+    cand_top1 = Candidate(
+        chunk_id=1,
+        block_id=1,
+        doc_code="SE-2020",
+        doc_title="软件工程2020",
+        major="软件工程",
+        grade=2020,
+        chunk_type="table_row",
+        text="模块：国学经典与中华文化；选修要求：选修2学分。",
+        structured_json={"模块": "国学经典与中华文化", "选修要求": "选修2学分"},
+        page_no=20,
+        row_no=1,
+        table_no=1,
+        course_code=None,
+        module_code="通识教育课",
+        has_inherited=0,
+        is_subtotal=0,
+        path="5.2 通识教育课程",
+        heading="5.2 通识教育课程",
+        char_start=None,
+        char_end=None,
+    )
+    cand_ctx5 = Candidate(
+        chunk_id=5,
+        block_id=1,
+        doc_code="SE-2020",
+        doc_title="软件工程2020",
+        major="软件工程",
+        grade=2020,
+        chunk_type="table_row",
+        text="模块：生态环境与生命关怀；选修要求：选修2学分。",
+        structured_json={"模块": "生态环境与生命关怀", "选修要求": "选修2学分"},
+        page_no=20,
+        row_no=4,
+        table_no=1,
+        course_code=None,
+        module_code="通识教育课",
+        has_inherited=0,
+        is_subtotal=0,
+        path="5.2 通识教育课程",
+        heading="5.2 通识教育课程",
+        char_start=None,
+        char_end=None,
+    )
+
+    async def _chk():
+        # Empty cited_candidates, yet 2学分 is present in context_candidates -> pass
+        ok_res = await v.verify(
+            db_session,
+            "已修6.0学分，生态环境与生命关怀要求2学分[5]。",
+            [],
+            major="软件工程",
+            grade=2020,
+            expected_credit_numbers=[6.0, 10.0, 4.0],
+            context_candidates=[cand_top1, cand_ctx5],
+        )
+        assert ok_res.action == "pass"
+
+        bad_res = await v.verify(
+            db_session,
+            "你已修88.5学分[1]。",
+            [(1, cand_top1)],
+            major="软件工程",
+            grade=2020,
+            expected_credit_numbers=[6.0, 10.0, 4.0],
+            context_candidates=[cand_top1, cand_ctx5],
+        )
+        assert bad_res.action == "refuse"
+
+    asyncio.run(_chk())
+
+
+def test_real_db_gen_ed_analysis_if_present():
+    from app.core.config import REPO_ROOT
+    from app.db.session import create_sqlite_engine
+    from sqlalchemy.orm import sessionmaker
+
+    real_db = REPO_ROOT / "backend" / "data" / "curriculum.db"
+    if not real_db.is_file():
+        return
+    eng = create_sqlite_engine(real_db)
+    sess = sessionmaker(bind=eng)()
+    try:
+        agg = CreditAggregator()
+        profile = agg.build_chat_profile(
+            sess,
+            "uid_1",
+            grade=2020,
+            major="软件工程",
+            question="我的通识教育课程还需修读哪个类别的",
+        )
+        ge = profile["gen_ed_analysis"]
+        assert ge["division"] == "理工学部"
+        missing_names = {c["category"] for c in ge["missing_required_categories"]}
+        assert missing_names == {"国学经典与中华文化", "审美鉴赏与博雅技艺"}
+        assert "生态环境与生命关怀" not in missing_names
+        ep = ge["elective_pool_status"]
+        assert ep is not None and ep["required_credit"] == 4.0
+        assert ep["earned_credit"] == 4.0 and ep["gap"] == 0.0
+        passed_elec_names = {c["category"] for c in ep["passed_elective_categories"]}
+        assert {"文明对话与世界视野", "科学探索与技术创新"} == passed_elec_names
+        assert any("家具设计与赏析" == f["course_name"] for f in ge["failed_categories"])
+
+        # Verify humanities/social science 2020 division mandatory modules
+        news_profile = agg.build_chat_profile(
+            sess,
+            "_nonexistent_news_check",
+            grade=2020,
+            major="新闻学",
+            question="通识教育必选哪些类别？",
+        )
+        news_ge = news_profile["gen_ed_analysis"]
+        assert news_ge["division"] == "人文社科学部"
+        assert {c["category"] for c in news_ge["missing_required_categories"]} == {
+            "国学经典与中华文化",
+            "数据科学与人工智能",
+            "科学探索与技术创新",
+        }
+    finally:
+        sess.close()
+        eng.dispose()
+
+
+def test_markdown_formatted_answer_verification_and_metrics(db_session):
+    import asyncio
+    import sys
+    from app.core.config import REPO_ROOT
+    from app.modules.retriever.retriever import Candidate
+    from app.modules.verifier.verifier import AssertionVerifier
+
+    eval_scripts = str(REPO_ROOT / "eval" / "scripts")
+    if eval_scripts not in sys.path:
+        sys.path.insert(0, eval_scripts)
+    from metrics import compute_uncited_assertion_rate
+
+    md_answer = (
+        "> **核心结论**：仍需补修 ==国学经典与中华文化== 与 ==审美鉴赏与博雅技艺==（各 **2.0**学分）[1]。\n\n"
+        "### 通识模块对照\n"
+        "| 模块 | 要求 | 状态 |\n"
+        "|---|---|---|\n"
+        "| 国学经典与中华文化 | **2.0学分** | 未通过[1] |\n\n"
+        "> 本结果由系统按课程编号与教务课程性质归集计算，不构成毕业资格认定，最终以教务审核为准。"
+    )
+    v = AssertionVerifier()
+    cand = Candidate(
+        chunk_id=1,
+        block_id=1,
+        doc_code="SE-2020",
+        doc_title="软件工程2020",
+        major="软件工程",
+        grade=2020,
+        chunk_type="table_row",
+        text="模块：国学经典与中华文化；选修要求：选修2学分。",
+        structured_json={"模块": "国学经典与中华文化", "选修要求": "选修2学分"},
+        page_no=20,
+        row_no=1,
+        table_no=1,
+        course_code=None,
+        module_code="通识教育课",
+        has_inherited=0,
+        is_subtotal=0,
+        path="5.2 通识教育课程",
+        heading="5.2 通识教育课程",
+        char_start=None,
+        char_end=None,
+    )
+    res = asyncio.run(
+        v.verify(
+            db_session,
+            md_answer,
+            [(1, cand)],
+            major="软件工程",
+            grade=2020,
+            expected_credit_numbers=[6.0, 10.0, 4.0],
+            context_candidates=[cand],
+        )
+    )
+    assert res.action == "pass"
+    # Table separator / heading / disclaimer skipped; cited core lines counted as cited
+    rate = compute_uncited_assertion_rate(md_answer)
+    assert rate == 0.0

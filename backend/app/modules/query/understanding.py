@@ -33,7 +33,16 @@ _COREF_PRONOUNS = (
 _COREF_LEAD_RE = re.compile(r"^(?:还有|那|呢|以及|另外)\b")
 _YEAR_RE = re.compile(r"(20\d{2})\s*[级版年]?")
 
-_CREDIT_RE = re.compile(r"(还差|已修|够不够|差了|差多少|修满没有|我的学分|成绩单)")
+_CREDIT_RE = re.compile(
+    r"(还差|已修|修过|修了|学过|学了|上过|上了|选过|选了|修读过|修完|通过了哪些|够不够|差了|差多少|差几个|几个学分|修满没有|"
+    r"还可以修|还能修|还能选|可以修读|可选哪些|还有哪些.{0,10}课|还剩哪些|剩下的.{0,8}课|"
+    r"还需要修|还要修|还需修|未修|没修|待修|缺哪些|缺什么|缺口课程|哪些课没修|"
+    r"通识.{0,12}(?:类别|模块)|哪个类别|哪几个类别|哪类通识|"
+    r"我的学分|我的成绩|我的绩点|我的gpa|平均绩点|平均分|均分|绩点是多少|绩点怎么样|拉低.{0,6}绩点|\bgpa\b|"
+    r"成绩单|挂科|挂了|不及格|重修|补考|最高分|最低分|哪门课.*最[高低]|"
+    r"我现在的|我的.{0,15}(?:课|选修|必修|通识|模块)|分析一下我的|帮我分析.{0,12}(?:成绩|学分|绩点|课程)|学业情况|学习情况)",
+    re.IGNORECASE,
+)
 _OUT_OF_SCOPE_RE = re.compile(
     r"(选课规划|该选什么|推荐课程|推荐选|排课表|排一下.*课表|保研|绩点排名|"
     r"能不能毕业|能毕业吗|能否毕业|学位授予|授予学位|拿到学位|达标了吗|判定.*达标|"
@@ -129,6 +138,7 @@ class QueryUnderstanding:
         grade: int | None,
         normalizer: CourseNormalizer | None = None,
         rewrite_enabled: bool = True,
+        has_transcript: bool = False,
     ) -> QueryIntent:
         q_clean = question.strip()
         hist = history or []
@@ -181,6 +191,7 @@ class QueryUnderstanding:
         # 2. Intent classification (rules first, LLM fallback)
         intent = _classify_intent_rule(rewritten)
         exclude_reason: str | None = None
+        has_self_ref = bool(re.search(r"(?:我|我的|本人|自己)", rewritten))
         if intent is None:
             if self.llm.available:
                 try:
@@ -203,7 +214,16 @@ class QueryUnderstanding:
                 except ProviderError:
                     pass
             if intent is None:
-                intent = "factual"
+                intent = "credit" if (has_transcript and has_self_ref) else "factual"
+
+        # Protect personal transcript queries from over-eager LLM out_of_scope fallback
+        if (
+            intent == "out_of_scope"
+            and has_transcript
+            and has_self_ref
+            and not _OUT_OF_SCOPE_RE.search(rewritten)
+        ):
+            intent = "credit"
 
         if intent == "out_of_scope":
             exclude_reason = "超出培养方案事实性问答能力范围"

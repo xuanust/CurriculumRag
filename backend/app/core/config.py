@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     # Providers
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1"
-    gen_model: str = "deepseek-v4-pro"
+    gen_model: str = "deepseek-flash"
 
     dashscope_api_key: str = ""
 

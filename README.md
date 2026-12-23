@@ -35,7 +35,8 @@
 - **混合检索与防幻觉校验**：
   - 检索链路：按 `(major, grade, include_unanswerable)` 分区的 `numpy` 向量（阿里云百炼 `text-embedding-v3`，1024 维）+ `BM25Okapi` 原始分 → RRF 融合 → 阿里云百炼 `gte-rerank-v2` 重排（支持切换 `openai_compat`）。
   - 生成与校验：DeepSeek SSE 两段式流式生成 + 断言级支撑校验（数字/实体/条件三类回查、防跨段拼数、`subtotal_misuse` 小计行拦截）+ 双闸门拒答 + `[n]` 引用角标与右侧原文/PDF 页码定位抽屉。
-- **成绩单粘贴与学分归集分析**：支持从教务系统网页直接复制粘贴（HTML `<table>` 优先 + 纯文本锚点状态机 + 多页分批追加去重 + 残缺行拦截），以及上传 `.xlsx` / `.csv` 文件（明确拒收 PDF/Word 成绩单）；支持歧义/未匹配课程行内人工确认、模块学分差值与缺口课程查询、分项守恒对账。
+- **富文本 Markdown 回答渲染**：支持 `> 核心结论` 引用框、多级标题、GFM 表格（横向滚动与对齐）、黑体加粗、暖黄重点高亮（`==...==`）及可点击 `[n]` 溯源角标，渲染器内置全量 HTML 转义防 XSS。
+- **成绩单粘贴与个性化深度学业分析**：支持从教务系统网页直接复制粘贴（HTML `<table>` 优先 + 纯文本锚点状态机 + 多页分批追加去重 + 残缺行拦截），以及上传 `.xlsx` / `.csv` 文件（明确拒收 PDF/Word 成绩单）；导入后支持在问答页直接分析本人**已修课程清单、加权平均绩点（GPA，自动剔除 `P` 通过制课程）、挂科与拉低绩点课程、2020/2024 学部通识类别缺口（含 2020《原则意见》附件 1 学部必选 3 模块 + 任选 4 学分规则）以及未修必修课与选修池可选课程**，并保留分项守恒对账与免责声明。
 - **管理后台与在线表格编辑器**：支持文档上传与异步解析进度轮询、原 PDF/纯文本双栏对照、网格化表格编辑（增删行、`is_subtotal` 开关、保存后单块重切并按 `chunk_hash` 增量重嵌入）、学分基线 CRUD 与 YAML/JSON 批量导入、索引状态与重建、评测发起与报告查看。
 
 ---
@@ -45,10 +46,10 @@
 | 层级 | 技术选型 |
 |---|---|
 | 后端框架 | Python 3.11+（实测 3.13.1）、FastAPI 0.115、Uvicorn、Pydantic v2、pydantic-settings、sse-starlette |
-| 数据库与存储 | SQLAlchemy 2.0 + SQLite WAL 模式（14 张表，向量存 BLOB，BM25 索引缓存为 `.pkl`） |
+| 数据库与存储 | SQLAlchemy 2.0 + SQLite WAL 模式（16 张表，向量存 BLOB，BM25 索引缓存为 `.pkl`） |
 | 文档解析与检索 | `pdfplumber`、`pymupdf`、`python-docx`、`openpyxl`、`numpy`、`rank-bm25`、`jieba`、`rapidfuzz`、`PyYAML` |
 | 前端框架 | Vue 3.5、Vite 6、TypeScript 5.6、Element Plus 2.9、Pinia 2.3、Vue Router 4.5 |
-| 生成模型（LLM） | DeepSeek（OpenAI 兼容协议，默认 `deepseek-v4-pro`，用于改写/生成/校验） |
+| 生成模型（LLM） | DeepSeek（OpenAI 兼容协议，默认 `deepseek-flash`，用于改写/生成/校验） |
 | 向量与重排模型 | 阿里云百炼 DashScope：`text-embedding-v3`（1024 维）+ `gte-rerank-v2`（可选 `openai_compat`） |
 
 ```mermaid
@@ -116,7 +117,7 @@ flowchart LR
 |---|---|---|---|
 | `DEEPSEEK_API_KEY` | **必填** | `sk-your-deepseek-key` | DeepSeek 开放平台密钥，用于意图/改写、SSE 生成与校验 |
 | `DEEPSEEK_BASE_URL` | 可选 | `https://api.deepseek.com/v1` | OpenAI 兼容 LLM 网关地址，可按需替换为其他兼容服务 |
-| `GEN_MODEL` | 可选 | `deepseek-v4-pro` | 生成模型名；若账号暂不支持可改为实际可用模型（如 `deepseek-chat`） |
+| `GEN_MODEL` | 可选 | `deepseek-flash` | 生成模型名；默认低成本高速档，可按需切换为 `deepseek-v4-pro` |
 | `DASHSCOPE_API_KEY` | **必填** | `sk-your-dashscope-key` | 阿里云百炼密钥；默认同时作为 Embedding 与 Rerank 的密钥 |
 | `EMBED_API_KEY` | 可选 | 留空 | 向量接口独立密钥；留空时自动复用 `DASHSCOPE_API_KEY` |
 | `EMBED_BASE_URL` | 可选 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | OpenAI 兼容 Embedding 接口地址 |
@@ -257,8 +258,8 @@ npm install
 |---|---|---|---|
 | `/login` | 登录页 | 公开 | 普通用户 / 管理员登录入口、RSA-OAEP-SHA256 传输加密、7 天内记住登录 |
 | `/register` | 注册页 | 公开 | 支持普通用户（可选填默认专业/入学年月）与管理员（必填主管理员密钥，RSA 加密提交）注册 |
-| `/` | 智能问答 | 已登录 | 选择专业与入学年月、多轮 SSE 流式问答、个人会话历史同步与删除、`refuse` 整条替换、`[n]` 引用联动原文/PDF 定位抽屉、2020/2024 并列对比（Debug 视图仅管理员可见） |
-| `/credit` | 学分归集分析 | 已登录 | 粘贴教务成绩单网页内容（可参考 [`docs/测试成绩单.txt`](docs/测试成绩单.txt)）或上传 `.xlsx`/`.csv`，按当前登录账号严格隔离并跨刷新恢复，支持人工修正歧义/未匹配课程、缺口查询、分项守恒对账与免责声明 |
+| `/` | 智能问答 | 已登录 | 选择专业与入学年月、多轮 SSE 流式问答与富文本 Markdown 排版（标题/表格/黑体/高亮）、关联成绩后的个人学业分析快捷提问、个人会话历史同步与删除、`refuse` 整条替换、`[n]` 引用联动原文/PDF 定位抽屉、2020/2024 并列对比（Debug 视图仅管理员可见） |
+| `/credit` | 学分归集分析 | 已登录 | 粘贴教务成绩单网页内容（可参考 [`docs/测试成绩单.txt`](docs/测试成绩单.txt)）或上传 `.xlsx`/`.csv`，按当前登录账号严格隔离并跨刷新恢复，展示加权 GPA / 均分、通识已通过类别与未通过/待重修课程，支持人工修正、一键跳转智能问答分析、分项守恒对账与免责声明 |
 | `/admin/documents` | 文档管理 | 管理员 JWT | 文档列表、上传新方案 PDF/DOCX、触发异步解析并轮询进度、未解决解析异常汇总 |
 | `/admin/documents/:id` | 解析预览与表格编辑 | 管理员 JWT | 原 PDF 页与纯文本双栏对照、问题行高亮、在线编辑课程表格（含 `is_subtotal` 开关）、保存后展示增量重切/重嵌入统计 |
 | `/admin/baselines` | 要求学分基线管理 | 管理员 JWT | 按专业/年级维护模块要求学分、`draft/confirmed` 状态切换、`evidence_text` 溯源与 YAML/JSON 批量导入 |
@@ -383,7 +384,7 @@ CurriculumRag/
 │   │   │                           # query / session / generator / verifier / gatekeeper / credit / admin / eval
 │   │   ├── providers/              # base / llm / embed / rerank / health
 │   │   └── schemas/                # auth / chat / credit / admin / eval / common
-│   └── tests/                      # 8 个测试文件（39 个离线用例）
+│   └── tests/                      # 8 个测试文件（42 个离线用例）
 ├── eval/
 │   ├── scripts/                    # build_testset.py / validate_testset.py / metrics.py / run_eval.py
 │   ├── testset/                    # testset_v1.jsonl (120题) + credit_fixtures.json + E4/E6 子集
@@ -393,8 +394,8 @@ CurriculumRag/
     └── src/
         ├── api/                    # http.ts（JWT + 401/403 处理）/ sse.ts（fetch 流式解析）
         ├── components/             # AppHeader / UserProfileDialog / EvidenceDrawer
-        ├── utils/                  # crypto.ts（Web Crypto RSA-OAEP-SHA256）
-        ├── router/                 # 7 个路由配置
+        ├── utils/                  # crypto.ts（RSA-OAEP）/ markdown.ts（零依赖安全 Markdown 渲染）
+        ├── router/                 # 10 个路由配置
         ├── stores/                 # student.ts / admin.ts
         ├── styles/                 # main.css
         ├── types/                  # api.ts
@@ -408,7 +409,7 @@ CurriculumRag/
 提交 PR 前请确认后端单测与前端构建均通过：
 
 ```bash
-# 后端离线单元测试（不调用外部付费 API，共 39 条用例）
+# 后端离线单元测试（不调用外部付费 API，共 42 条用例）
 cd backend
 python -m pytest -v
 
@@ -423,6 +424,8 @@ python eval/scripts/run_eval.py --mode all --judge --concurrency 4 --save-db --r
 ```
 
 ### M3 实测主实验摘要（`corpus_hash = 9638c271cc2b4713`，120 题）
+
+> 注：下表该批 120 题实测数据基于 `GEN_MODEL=deepseek-v4-pro` 运行；当前默认配置已切换为低成本高速档 `deepseek-flash`。
 
 | 配置 | 检索 × 切片 | 忠实度 | 相关性 | 精确率 | 召回率 | 拒答准确率 | 误拒率 | 引用命中 | 无引用断言率 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -441,7 +444,7 @@ python eval/scripts/run_eval.py --mode all --judge --concurrency 4 --save-db --r
 
 ### 1. Git 分支与协作流程
 
-- `main`：主干分支（当前已合入 v2 完整前后端与 M1.5 多学院 12 份方案）；
+- `main`：主干分支（当前已合入 M1–M3 完整前后端、登录认证与评测基线）；
 - `feat/v2-rewrite`：v2 重构开发分支；
 - `feature/mvp-rag-qa`：早期 MVP 原型归档分支（仅供参考，勿向其提交新需求）。
 

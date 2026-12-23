@@ -45,6 +45,10 @@ def extract_substantive_sentences(answer: str) -> list[str]:
             continue
         if s.startswith("【") and s.endswith("】"):
             continue
+        if re.match(r"^#{1,6}\s", s) or re.fullmatch(r"[\|\s:\-]+", s) or re.fullmatch(r"[-*_]{3,}", s):
+            continue
+        if s.startswith("|") and s.endswith("|") and not _NUM_RE.search(s) and not _CITE_MARK_RE.search(s):
+            continue
         if _FILLER_RE.match(s) and not _NUM_RE.search(s):
             continue
         if "不构成毕业资格认定" in s:

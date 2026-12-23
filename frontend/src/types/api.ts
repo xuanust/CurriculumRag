@@ -235,6 +235,41 @@ export interface UnmatchedCourseItem {
   course_nature: string | null
 }
 
+export interface GpaSummary {
+  weighted_gpa: number | null
+  weighted_avg_score: number | null
+  gpa_credits: number
+  graded_course_count: number
+  passed_course_count: number
+  failed_course_count: number
+  retake_passed_count: number
+  by_semester: Array<{
+    semester: string
+    weighted_gpa: number | null
+    gpa_credits: number
+    earned_credits: number
+    course_count: number
+  }>
+  highest_courses: Array<{
+    course_code: string | null
+    course_name: string
+    credit: number
+    score_raw: string | null
+    score_num: number | null
+    grade_point: number
+    semester: string | null
+  }>
+  lowest_passed_courses: Array<{
+    course_code: string | null
+    course_name: string
+    credit: number
+    score_raw: string | null
+    score_num: number | null
+    grade_point: number
+    semester: string | null
+  }>
+}
+
 export interface CreditAnalyzeResponse {
   student_hash: string
   major: string
@@ -244,6 +279,27 @@ export interface CreditAnalyzeResponse {
   baseline_missing: string[]
   ambiguous: AmbiguousCourseItem[]
   unmatched: UnmatchedCourseItem[]
+  gpa_summary?: GpaSummary | null
+  failed_courses?: Array<{
+    course_code: string | null
+    course_name: string
+    credit: number
+    score_raw: string | null
+    semester: string | null
+    module_code: string | null
+    gen_ed_category: string | null
+  }>
+  gen_ed_breakdown?: Array<{
+    category: string
+    earned_credit: number
+    courses: Array<{
+      course_code: string | null
+      course_name: string
+      credit: number
+      score_raw: string | null
+      semester: string | null
+    }>
+  }>
   reconciliation: ReconciliationReport
   warnings: string[]
   disclaimer: string

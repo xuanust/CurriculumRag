@@ -76,6 +76,19 @@ class ReconciliationReport(BaseModel):
     passed: bool
 
 
+class GpaSummary(BaseModel):
+    weighted_gpa: float | None = None
+    weighted_avg_score: float | None = None
+    gpa_credits: float = 0.0
+    graded_course_count: int = 0
+    passed_course_count: int = 0
+    failed_course_count: int = 0
+    retake_passed_count: int = 0
+    by_semester: list[dict[str, Any]] = Field(default_factory=list)
+    highest_courses: list[dict[str, Any]] = Field(default_factory=list)
+    lowest_passed_courses: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class CreditAnalyzeResponse(BaseModel):
     student_hash: str
     major: str
@@ -85,6 +98,9 @@ class CreditAnalyzeResponse(BaseModel):
     baseline_missing: list[str] = Field(default_factory=list)
     ambiguous: list[dict[str, Any]] = Field(default_factory=list)
     unmatched: list[dict[str, Any]] = Field(default_factory=list)
+    gpa_summary: GpaSummary | None = None
+    failed_courses: list[dict[str, Any]] = Field(default_factory=list)
+    gen_ed_breakdown: list[dict[str, Any]] = Field(default_factory=list)
     reconciliation: ReconciliationReport
     warnings: list[str] = Field(default_factory=list)
     disclaimer: str
