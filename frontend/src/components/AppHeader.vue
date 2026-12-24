@@ -4,10 +4,11 @@
       <div class="header-left">
         <router-link :to="authStore.defaultHomePath" class="brand">
           <span class="brand-badge">CRAG</span>
-          <span class="brand-title">课程培养方案智能问答与学分分析系统</span>
+          <span class="brand-title">培养方案助手</span>
         </router-link>
 
-        <nav class="primary-nav">
+        <nav class="primary-nav" aria-label="学生导航">
+          <NavRail />
           <router-link to="/" class="nav-link" :class="{ active: route.path === '/' }">
             <el-icon><ChatDotRound /></el-icon>
             <span>智能问答</span>
@@ -20,24 +21,29 @@
       </div>
 
       <div class="header-right">
+        <AppearanceMenu />
         <!-- Admin-only diagnostics & workspace toggle -->
         <template v-if="authStore.isAdmin">
           <el-popover placement="bottom-end" :width="340" trigger="click">
             <template #reference>
-              <div class="health-pill" title="点击查看服务状态与外部模型依赖">
+              <button type="button" class="health-pill" aria-label="查看服务状态" title="点击查看服务状态与外部模型依赖">
                 <span
                   class="status-dot"
                   :class="adminStore.health?.status === 'ok' ? 'ok' : 'warn'"
                 />
-                <span v-if="adminStore.health">
+                <span v-if="adminStore.health" class="health-count">
                   在线 {{ adminStore.health.documents_online }} 份 ·
                   {{ adminStore.health.chunks_embedded }}/{{ adminStore.health.chunks }} 切片
                 </span>
-                <span v-else>状态检查中...</span>
-              </div>
+                <span v-else class="health-count">状态检查中...</span>
+              </button>
             </template>
 
             <div class="health-pop">
+              <div v-if="adminStore.health" class="pop-row">
+                在线文档 {{ adminStore.health.documents_online }} 份 ·
+                切片 {{ adminStore.health.chunks_embedded }}/{{ adminStore.health.chunks }}
+              </div>
               <div class="pop-row">
                 <span class="pop-label">语料指纹 (corpus_hash)</span>
                 <code>{{ adminStore.health?.corpus_hash || '-' }}</code>
@@ -107,7 +113,7 @@
           </el-popover>
 
           <div class="debug-toggle" title="开启后显示查询改写与断言级校验详情">
-            <span class="debug-label">Debug 校验透视</span>
+            <span class="debug-label">调试</span>
             <el-switch
               :model-value="adminStore.debugMode"
               size="small"
@@ -122,7 +128,7 @@
             @click="router.push('/')"
           >
             <el-icon style="margin-right: 4px"><Monitor /></el-icon>
-            进入学生前台
+            学生端
           </el-button>
           <el-button
             v-else
@@ -132,13 +138,13 @@
             @click="router.push('/admin/documents')"
           >
             <el-icon style="margin-right: 4px"><Setting /></el-icon>
-            返回管理后台
+            管理后台
           </el-button>
         </template>
 
         <!-- Account Menu (All Roles) -->
         <el-dropdown v-if="authStore.user" trigger="click" @command="handleAccountCommand">
-          <button type="button" class="user-trigger">
+          <button type="button" class="user-trigger" aria-label="账号菜单">
             <el-icon><User /></el-icon>
             <span class="user-name">
               {{ authStore.user.display_name || authStore.user.username }}
@@ -173,6 +179,7 @@
     <div v-if="authStore.isAdmin && isAdminRoute" class="admin-subnav">
       <div class="admin-subnav-inner">
         <div class="subnav-links">
+          <NavRail />
           <router-link
             to="/admin/documents"
             class="sub-link"
@@ -223,6 +230,8 @@
 </template>
 
 <script setup lang="ts">
+import NavRail from '@/components/NavRail.vue'
+import AppearanceMenu from '@/components/AppearanceMenu.vue'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -269,8 +278,8 @@ async function handleAccountCommand(cmd: string) {
 
 <style scoped>
 .crag-header {
-  background: #ffffff;
-  border-bottom: 1px solid #e2e8f0;
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   z-index: 20;
 }
@@ -298,7 +307,7 @@ async function handleAccountCommand(cmd: string) {
   align-items: center;
   gap: 8px;
   text-decoration: none;
-  color: #0f172a;
+  color: var(--foreground);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -307,8 +316,8 @@ async function handleAccountCommand(cmd: string) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #1d4ed8;
-  color: #ffffff;
+  background: var(--primary);
+  color: var(--primary-foreground);
   font-size: 11px;
   letter-spacing: 0.5px;
   padding: 3px 7px;
@@ -318,6 +327,8 @@ async function handleAccountCommand(cmd: string) {
 .brand-title {
   font-size: 15px;
 }
+
+.primary-nav, .subnav-links { position: relative; }
 
 .primary-nav {
   display: flex;
@@ -332,20 +343,19 @@ async function handleAccountCommand(cmd: string) {
   padding: 6px 12px;
   border-radius: 8px;
   text-decoration: none;
-  color: #475569;
-  font-size: 13.5px;
+  color: var(--muted-foreground);
+  font-size: 14px;
   font-weight: 500;
-  transition: all 0.15s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .nav-link:hover {
-  background: #f1f5f9;
-  color: #0f172a;
+  background: var(--muted);
+  color: var(--foreground);
 }
 
 .nav-link.active {
-  background: #eff6ff;
-  color: #1d4ed8;
+  color: var(--primary);
   font-weight: 600;
 }
 
@@ -361,17 +371,17 @@ async function handleAccountCommand(cmd: string) {
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: #f8fafc;
+  background: var(--muted);
   font-size: 12px;
-  color: #334155;
+  color: var(--foreground);
   cursor: pointer;
 }
 
 .health-pill:hover {
-  border-color: #cbd5e1;
-  background: #f1f5f9;
+  border-color: var(--border);
+  background: var(--muted);
 }
 
 .status-dot {
@@ -382,7 +392,6 @@ async function handleAccountCommand(cmd: string) {
 
 .status-dot.ok {
   background: #10b981;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
 }
 
 .status-dot.warn {
@@ -394,7 +403,7 @@ async function handleAccountCommand(cmd: string) {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #475569;
+  color: var(--muted-foreground);
 }
 
 .user-trigger {
@@ -402,19 +411,19 @@ async function handleAccountCommand(cmd: string) {
   align-items: center;
   gap: 7px;
   padding: 5px 10px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 999px;
-  background: #f8fafc;
-  color: #1e293b;
+  background: var(--muted);
+  color: var(--foreground);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .user-trigger:hover {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
+  background: var(--muted);
+  border-color: var(--border);
 }
 
 .user-name {
@@ -426,12 +435,12 @@ async function handleAccountCommand(cmd: string) {
 
 .arrow-icon {
   font-size: 12px;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .admin-subnav {
-  background: #f8fafc;
-  border-top: 1px solid #e2e8f0;
+  background: var(--muted);
+  border-top: 1px solid var(--border);
 }
 
 .admin-subnav-inner {
@@ -446,32 +455,28 @@ async function handleAccountCommand(cmd: string) {
 .subnav-links {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
 }
 
 .sub-link {
   text-decoration: none;
   font-size: 13px;
-  color: #475569;
+  color: var(--muted-foreground);
   padding: 4px 8px;
   border-radius: 6px;
 }
 
 .sub-link:hover {
-  color: #0f172a;
-  background: #e2e8f0;
+  color: var(--foreground);
+  background: var(--border);
 }
 
 .sub-link.active {
-  color: #1d4ed8;
-  background: #dbeafe;
+  color: var(--primary);
   font-weight: 600;
 }
 
-.sub-link.super-link.active {
-  color: #b91c1c;
-  background: #fee2e2;
-}
+
 
 .subnav-right {
   display: flex;
@@ -483,12 +488,12 @@ async function handleAccountCommand(cmd: string) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12.5px;
+  font-size: 13px;
   margin-bottom: 6px;
 }
 
 .pop-label {
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .pop-actions {
@@ -507,6 +512,25 @@ async function handleAccountCommand(cmd: string) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12.5px;
+  font-size: 13px;
+}
+
+@media (max-width: 1180px) {
+  .brand-title { display: none; }
+  .header-main, .header-left, .header-right { gap: 8px; }
+}
+@media (max-width: 980px) {
+  .header-main { height: auto; flex-wrap: wrap; padding: 8px 12px; }
+  .header-right { flex-wrap: wrap; margin-left: auto; }
+  .admin-subnav-inner { overflow-x: auto; white-space: nowrap; gap: 16px; padding: 8px 12px; }
+  .subnav-links { gap: 4px; }
+}
+@media (max-width: 600px) {
+  .header-left { width: 100%; justify-content: space-between; }
+  .header-right { width: 100%; justify-content: space-between; gap: 4px; }
+  .health-count, .user-name, .user-trigger .el-tag, .nav-link .el-icon { display: none; }
+  .health-pill { width: 32px; height: 32px; justify-content: center; }
+  .user-trigger { padding: 4px; }
+  .nav-link { padding: 8px; }
 }
 </style>

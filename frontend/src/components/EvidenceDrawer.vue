@@ -2,7 +2,7 @@
   <el-drawer
     :model-value="visible"
     title="原文证据定位抽屉"
-    size="48%"
+    size="min(100%, 720px)"
     direction="rtl"
     @close="emit('update:visible', false)"
   >
@@ -180,8 +180,8 @@ const highlightedProseHtml = computed(() => {
 
 <style scoped>
 .meta-card {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 12px 14px;
   margin-bottom: 12px;
@@ -193,13 +193,13 @@ const highlightedProseHtml = computed(() => {
   gap: 8px;
   font-weight: 600;
   font-size: 14px;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .meta-path {
   margin-top: 6px;
-  font-size: 12.5px;
-  color: #64748b;
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 
 .meta-subtotal-warn {
@@ -207,22 +207,22 @@ const highlightedProseHtml = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
-  color: #b45309;
-  background: #fffbeb;
+  font-size: 13px;
+  color: var(--warning-text);
+  background: var(--el-color-warning-light-9);
   padding: 6px 10px;
   border-radius: 6px;
 }
 
 .section-label {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: #475569;
+  color: var(--muted-foreground);
   margin-bottom: 6px;
 }
 
 .chunk-highlight-box {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .chunk-pre {
@@ -232,63 +232,63 @@ const highlightedProseHtml = computed(() => {
   font-family: inherit;
   font-size: 13px;
   line-height: 1.6;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
-  color: #1e3a8a;
+  color: var(--primary);
 }
 
 .table-scroll {
   max-height: 440px;
   overflow: auto;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 
 .ctx-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .ctx-table th {
   position: sticky;
   top: 0;
-  background: #f1f5f9;
+  background: var(--muted);
   text-align: left;
   padding: 8px;
-  border-bottom: 1px solid #cbd5e1;
-  color: #334155;
+  border-bottom: 1px solid var(--border);
+  color: var(--foreground);
   white-space: nowrap;
 }
 
 .ctx-table td {
   padding: 7px 8px;
-  border-bottom: 1px solid #f1f5f9;
-  color: #334155;
+  border-bottom: 1px solid var(--muted);
+  color: var(--foreground);
   vertical-align: top;
 }
 
 .ctx-table tr.is-subtotal-row td {
-  background: #fffbeb;
-  color: #92400e;
+  background: var(--el-color-warning-light-9);
+  color: var(--warning-text);
 }
 
 .ctx-table tr.is-target-row td {
-  background: #dbeafe;
-  color: #1e3a8a;
+  background: var(--muted);
+  color: var(--primary);
   font-weight: 600;
 }
 
 .row-no-cell {
   white-space: nowrap;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .footnotes-box {
   margin-top: 10px;
-  background: #f8fafc;
+  background: var(--muted);
   padding: 8px 10px;
   border-radius: 6px;
 }
@@ -296,12 +296,12 @@ const highlightedProseHtml = computed(() => {
 .fn-line {
   margin: 2px 0;
   font-size: 12px;
-  color: #475569;
+  color: var(--muted-foreground);
 }
 
 .prose-content {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--background);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 12px;
   font-size: 13px;
@@ -321,12 +321,12 @@ const highlightedProseHtml = computed(() => {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
-  font-size: 12.5px;
-  color: #475569;
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 
 .pdf-ext-link {
-  color: #1d4ed8;
+  color: var(--primary);
   text-decoration: none;
 }
 
@@ -334,7 +334,7 @@ const highlightedProseHtml = computed(() => {
   width: 100%;
   height: calc(100vh - 280px);
   min-height: 460px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 </style>

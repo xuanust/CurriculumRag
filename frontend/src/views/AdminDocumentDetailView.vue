@@ -491,8 +491,8 @@ async function saveTableBlock() {
 }
 
 .doc-title {
-  font-size: 14.5px;
-  color: #0f172a;
+  font-size: 15px;
+  color: var(--foreground);
 }
 
 .block-filter-right {
@@ -521,7 +521,7 @@ async function saveTableBlock() {
   justify-content: space-between;
   align-items: center;
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 14px;
   gap: 8px;
 }
 
@@ -532,17 +532,17 @@ async function saveTableBlock() {
 }
 
 .block-issues-box {
-  background: #fef2f2;
-  border: 1px solid #fecaca;
+  background: var(--el-color-danger-light-9);
+  border: 1px solid var(--el-color-danger-light-5);
   border-radius: 8px;
   padding: 10px 12px;
   margin-bottom: 10px;
 }
 
 .issues-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: #991b1b;
+  color: var(--danger-text);
   margin-bottom: 6px;
 }
 
@@ -560,7 +560,7 @@ async function saveTableBlock() {
 
 .issue-text {
   font-size: 12px;
-  color: #7f1d1d;
+  color: var(--danger-text);
   line-height: 1.45;
   white-space: normal;
 }
@@ -571,13 +571,13 @@ async function saveTableBlock() {
   align-items: center;
   margin-bottom: 8px;
   font-size: 12px;
-  color: #475569;
+  color: var(--muted-foreground);
 }
 
 .pdf-iframe {
   width: 100%;
   height: 580px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 
@@ -586,20 +586,20 @@ async function saveTableBlock() {
   white-space: pre-wrap;
   word-break: break-word;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.6;
   max-height: 580px;
   overflow: auto;
-  background: #f8fafc;
+  background: var(--muted);
   padding: 12px;
   border-radius: 8px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
 }
 
 .sub-section-label {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: #475569;
+  color: var(--muted-foreground);
   margin-bottom: 6px;
 }
 
@@ -618,14 +618,14 @@ async function saveTableBlock() {
 
 .col-idx {
   font-size: 11px;
-  color: #64748b;
+  color: var(--muted-foreground);
   font-weight: 600;
 }
 
 .grid-scroll {
   max-height: 460px;
   overflow: auto;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border);
   border-radius: 8px;
 }
 
@@ -639,30 +639,30 @@ async function saveTableBlock() {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: #f1f5f9;
+  background: var(--muted);
   padding: 7px 6px;
   text-align: left;
-  border-bottom: 1px solid #cbd5e1;
+  border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
 .edit-table td {
   padding: 5px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid var(--muted);
   vertical-align: middle;
 }
 
 .edit-table tr.row-subtotal td {
-  background: #fffbeb;
+  background: var(--el-color-warning-light-9);
 }
 
 .edit-table tr.row-issue td:first-child {
-  border-left: 4px solid #ef4444;
+  border-left: 4px solid var(--danger-text);
 }
 
 .row-num {
   text-align: center;
-  color: #64748b;
+  color: var(--muted-foreground);
   font-weight: 600;
 }
 
@@ -673,7 +673,7 @@ async function saveTableBlock() {
 .footnotes-editor {
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px dashed #e2e8f0;
+  border-top: 1px dashed var(--border);
 }
 
 .fn-head {

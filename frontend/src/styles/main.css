@@ -1,73 +1,115 @@
-:root {
-  --crag-bg: #f4f6fa;
-  --crag-surface: #ffffff;
-  --crag-border: #e4e7ed;
-  --crag-primary: #1d4ed8;
-  --crag-primary-soft: #eff6ff;
-  --crag-text: #1e293b;
-  --crag-muted: #64748b;
-  --crag-warn-bg: #fffbeb;
-  --crag-warn-border: #fde68a;
-  --crag-danger-bg: #fef2f2;
-  --crag-danger-border: #fecaca;
-}
+@import './tokens.css';
+@import './auth.css';
+@import './motion.css';
 
-* {
-  box-sizing: border-box;
+:root, html.dark {
+  --font-editorial: 'Source Serif 4', 'Noto Serif SC', Georgia, 'Songti SC', 'STSong', SimSun, serif;
+  --font-sans: Inter, 'Noto Sans SC', system-ui, 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --el-font-family: var(--font-sans);
+  --el-color-primary: var(--primary);
+  --el-color-primary-dark-2: var(--foreground);
+  --el-color-primary-light-3: color-mix(in oklch, var(--primary) 80%, var(--background));
+  --el-color-primary-light-5: var(--muted-foreground);
+  --el-color-primary-light-7: var(--ring);
+  --el-color-primary-light-8: var(--border);
+  --el-color-primary-light-9: var(--muted);
+  --el-bg-color: var(--card);
+  --el-bg-color-page: var(--background);
+  --el-bg-color-overlay: var(--popover);
+  --el-text-color-primary: var(--foreground);
+  --el-text-color-regular: var(--foreground);
+  --el-text-color-secondary: var(--muted-foreground);
+  --el-text-color-placeholder: var(--muted-foreground);
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+  --el-fill-color-blank: var(--card);
+  --el-fill-color-light: var(--muted);
+  --el-border-radius-base: 8px;
+  --el-transition-duration: var(--dur-base);
+  --el-transition-duration-fast: var(--dur-fast);
+  --warning-text: #92400e;
+  --danger-text: #b91c1c;
 }
-
-html,
-body,
-#app {
-  margin: 0;
-  padding: 0;
-  height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', sans-serif;
-  background-color: var(--crag-bg);
-  color: var(--crag-text);
+html.dark { --warning-text: #fcd34d; --danger-text: #fca5a5; }
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  font: 14px/1.5 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  background: var(--background);
+  color: var(--foreground);
 }
-
-.app-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  overflow: hidden;
+button, input, textarea { font: inherit; }
+code, pre { font-family: var(--font-mono); }
+a { color: var(--primary); text-underline-offset: 4px; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.app-shell { display: flex; flex-direction: column; height: 100%; height: 100dvh; }
+.app-main { flex: 1; overflow: auto; min-height: 0; }
+.page-container { max-width: 1440px; margin: auto; padding: 24px 32px 48px; overflow-wrap: anywhere; }
+.page-container h1 {
+  margin: 0 0 16px;
+  font: 600 24px/1.35 var(--font-editorial);
 }
-
-.app-main {
-  flex: 1;
-  overflow: auto;
-  min-height: 0;
+.page-container .el-card {
+  --el-card-border-radius: 10px;
+  --el-card-padding: 16px;
+  box-shadow: none;
 }
-
-.page-container {
-  max-width: 1440px;
-  margin: 0 auto;
-  padding: 16px 20px 32px;
+.page-container .el-table { font-size: 14px; --el-table-header-text-color: var(--foreground); }
+.page-container .el-table th.el-table__cell { background: var(--muted); }
+.page-container .el-row { row-gap: 16px; }
+.page-container :is(.toolbar, .toolbar-left, .toolbar-right, .profile-actions, .card-header, .header-actions, .paste-btns, .card-header-flex) {
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px;
+}
+.el-dialog, .el-message-box, .el-popper { max-width: calc(100vw - 24px); }
+.el-dialog { --el-dialog-border-radius: 10px; }
+.el-button--primary:not(.is-plain, .is-link, .is-text) {
+  --el-button-text-color: var(--primary-foreground);
+  --el-button-hover-text-color: var(--primary-foreground);
+  --el-button-active-text-color: var(--primary-foreground);
+}
+.el-radio-button.is-active { --el-radio-button-checked-text-color: var(--primary-foreground); }
+.el-button, .el-radio-button__inner, .el-input__wrapper {
+  transition-property: background-color, color, border-color, box-shadow;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-standard);
 }
 
 .cite-sup {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 18px;
-  padding: 0 5px;
-  margin: 0 2px;
-  border-radius: 9px;
-  border: 1px solid #93c5fd;
-  background-color: #eff6ff;
-  color: #1d4ed8;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
   vertical-align: super;
-  line-height: 1;
-  transition: all 0.15s ease;
+  font: 600 12px var(--font-sans);
+  color: var(--primary);
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px 4px;
+  cursor: pointer;
 }
-
-.cite-sup:hover {
-  background-color: #1d4ed8;
-  color: #ffffff;
+.cite-sup:hover { background: var(--primary); color: var(--primary-foreground); }
+@media (max-width: 760px) {
+  .page-container { padding: 16px 12px 32px; }
+  .page-container .el-card { --el-card-padding: 12px; }
+  .page-container .el-button { white-space: normal; height: auto; min-height: 32px; }
+  .page-container .el-button + .el-button { margin-left: 0; }
+  .el-form-item__content > * { max-width: 100%; }
+  .el-checkbox { white-space: normal; height: auto; min-height: 32px; }
+}
+::view-transition-old(root) { animation: none; }
+::view-transition-new(root) { animation: reveal var(--dur-slow) var(--ease-standard); }
+@keyframes reveal {
+  from { clip-path: circle(0 at var(--origin)); }
+  to { clip-path: circle(150vmax at var(--origin)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  .el-button:active:not(.is-disabled, .is-loading) { transform: none; }
 }

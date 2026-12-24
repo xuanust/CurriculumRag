@@ -1,42 +1,12 @@
 <template>
   <div class="auth-page">
+    <header class="auth-bar">
+      <span>CRAG <small>培养方案助手</small></span>
+      <AppearanceMenu />
+    </header>
     <div class="register-card">
-      <div class="card-head">
-        <div class="head-left">
-          <span class="brand-badge">CRAG</span>
-          <div>
-            <h2>注册新账号</h2>
-            <p class="sub">所有密码与管理员注册密钥均在提交前经 RSA-OAEP 加密传输</p>
-          </div>
-        </div>
-        <span class="crypto-pill">
-          <el-icon><Lock /></el-icon>
-          <span>端到端密文提交</span>
-        </span>
-      </div>
-
-      <!-- Role Selection -->
-      <div class="role-grid">
-        <button
-          type="button"
-          class="role-card"
-          :class="{ active: form.role === 'user' }"
-          @click="switchRole('user')"
-        >
-          <div class="role-title">普通用户（学生）</div>
-          <div class="role-desc">访问智能问答与学分归集分析，数据按个人账号隔离</div>
-        </button>
-        <button
-          type="button"
-          class="role-card"
-          :class="{ active: form.role === 'admin' }"
-          @click="switchRole('admin')"
-        >
-          <div class="role-title">管理员</div>
-          <div class="role-desc">管理培养方案文档、学分基线与评测，需输入主管理员密钥</div>
-        </button>
-      </div>
-
+      <h1>注册新账号</h1>
+      <RoleSwitch :model-value="form.role" @update:model-value="switchRole" />
       <el-form
         ref="formRef"
         :model="form"
@@ -102,7 +72,7 @@
 
         <!-- Student Optional Defaults -->
         <div v-if="form.role === 'user'" class="section-box">
-          <div class="section-title">学习口径默认值（可选，注册后可随时修改）</div>
+          <div class="section-title">默认培养方案（可选，之后可修改）</div>
           <div class="two-col">
             <el-form-item label="默认专业">
               <el-select
@@ -163,7 +133,7 @@
           type="error"
           show-icon
           :closable="false"
-          style="margin-bottom: 14px"
+          style="margin-bottom: 16px"
         />
 
         <el-button
@@ -186,6 +156,8 @@
 </template>
 
 <script setup lang="ts">
+import RoleSwitch from '@/components/RoleSwitch.vue'
+import AppearanceMenu from '@/components/AppearanceMenu.vue'
 import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
@@ -313,206 +285,3 @@ async function handleSubmit() {
   }
 }
 </script>
-
-<style scoped>
-.auth-page {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: linear-gradient(135deg, #eff6ff 0%, #f4f6fa 45%, #e2e8f0 100%);
-}
-
-.register-card {
-  width: 100%;
-  max-width: 680px;
-  background: #ffffff;
-  border-radius: 16px;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 20px 45px -20px rgba(15, 23, 42, 0.18);
-  padding: 32px 34px;
-}
-
-.card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 20px;
-}
-
-.head-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.brand-badge {
-  background: #1d4ed8;
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 6px 10px;
-  border-radius: 8px;
-  letter-spacing: 0.5px;
-}
-
-.card-head h2 {
-  margin: 0;
-  font-size: 21px;
-  color: #0f172a;
-}
-
-.sub {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  color: #64748b;
-}
-
-.crypto-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  color: #047857;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  padding: 4px 10px;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
-.role-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin-bottom: 20px;
-}
-
-.role-card {
-  text-align: left;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1.5px solid #e2e8f0;
-  background: #f8fafc;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.role-card:hover {
-  border-color: #93c5fd;
-  background: #eff6ff;
-}
-
-.role-card.active {
-  border-color: #1d4ed8;
-  background: #eff6ff;
-  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
-}
-
-.role-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: #0f172a;
-}
-
-.role-desc {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #64748b;
-  line-height: 1.45;
-}
-
-.two-col {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-}
-
-.strength-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin: -6px 0 14px;
-  font-size: 12px;
-}
-
-.chk-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: #94a3b8;
-}
-
-.chk-item.ok {
-  color: #059669;
-  font-weight: 500;
-}
-
-.section-box {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  padding: 14px 14px 2px;
-  margin-bottom: 14px;
-}
-
-.admin-key-box {
-  background: #fffbeb;
-  border-color: #fde68a;
-}
-
-.section-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #334155;
-  margin-bottom: 10px;
-}
-
-.hint-text {
-  margin: -6px 0 10px;
-  font-size: 12px;
-  color: #92400e;
-}
-
-.form-options {
-  margin-bottom: 14px;
-}
-
-.submit-btn {
-  width: 100%;
-  font-weight: 600;
-}
-
-.auth-footer {
-  margin-top: 18px;
-  text-align: center;
-  font-size: 13.5px;
-  color: #64748b;
-}
-
-.auth-link {
-  color: #1d4ed8;
-  font-weight: 600;
-  text-decoration: none;
-  margin-left: 4px;
-}
-
-.auth-link:hover {
-  text-decoration: underline;
-}
-
-@media (max-width: 640px) {
-  .register-card {
-    padding: 24px 20px;
-  }
-  .role-grid,
-  .two-col {
-    grid-template-columns: 1fr;
-  }
-  .card-head {
-    flex-direction: column;
-  }
-}
-</style>

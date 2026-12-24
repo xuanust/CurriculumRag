@@ -1,11 +1,11 @@
 <template>
   <div class="page-container">
+    <h1>对照与消融评测</h1>
     <!-- Launch Eval Card -->
     <el-card shadow="never">
       <template #header>
         <div class="toolbar">
           <div class="toolbar-left">
-            <span class="title">RAG 对照与消融评测控制台</span>
             <el-tag size="small" :type="evalCasesCount > 0 ? 'success' : 'warning'">
               当前评测题库：{{ evalCasesCount }} 题
             </el-tag>
@@ -20,7 +20,7 @@
         show-icon
         :closable="false"
         style="margin-bottom: 12px"
-        title="当前 eval_cases 表暂无测试题（将在 M3 阶段冻结导入 120 题测试集 testset_v1.jsonl）；此页面已就绪，可直接配置 6 组检索×切片主实验与查看 4 阶段失败归因。"
+        title="题库为空。导入评测题并刷新后，即可发起评测。"
       />
 
       <div class="presets-bar">
@@ -74,7 +74,7 @@
     </el-card>
 
     <!-- Runs History Comparison Table -->
-    <el-card shadow="never" style="margin-top: 14px">
+    <el-card shadow="never" style="margin-top: 16px">
       <template #header>
         <span class="title">历史评测记录与指标对比 ({{ runs.length }})</span>
       </template>
@@ -142,7 +142,7 @@
     </el-card>
 
     <!-- Single Run Report Detail -->
-    <el-card v-if="activeReport" shadow="never" style="margin-top: 14px">
+    <el-card v-if="activeReport" shadow="never" style="margin-top: 16px">
       <template #header>
         <div class="toolbar">
           <span class="title">
@@ -160,7 +160,7 @@
       </div>
 
       <div class="sub-title">分题型表现 (by_type)</div>
-      <el-table :data="byTypeRows" size="small" border style="margin-bottom: 14px">
+      <el-table :data="byTypeRows" size="small" border style="margin-bottom: 16px">
         <el-table-column prop="qtype" label="题型" width="140" />
         <el-table-column prop="total" label="总题数" width="90" />
         <el-table-column prop="answered" label="作答数" width="90" />
@@ -304,7 +304,7 @@ async function viewReport(runId: number) {
 .title {
   font-size: 15px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .presets-bar {
@@ -316,8 +316,8 @@ async function viewReport(runId: number) {
 }
 
 .preset-label {
-  font-size: 12.5px;
-  color: #475569;
+  font-size: 13px;
+  color: var(--muted-foreground);
   font-weight: 600;
 }
 
@@ -329,12 +329,12 @@ async function viewReport(runId: number) {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .rm-item {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 12px;
   min-width: 125px;
@@ -342,19 +342,19 @@ async function viewReport(runId: number) {
 
 .rm-k {
   display: block;
-  font-size: 11.5px;
-  color: #64748b;
+  font-size: 12px;
+  color: var(--muted-foreground);
 }
 
 .rm-v {
   font-size: 16px;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .sub-title {
   font-size: 13px;
   font-weight: 600;
-  color: #334155;
+  color: var(--foreground);
   margin: 10px 0 6px;
 }
 </style>

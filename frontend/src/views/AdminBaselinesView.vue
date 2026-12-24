@@ -1,10 +1,11 @@
 <template>
   <div class="page-container">
+    <h1>毕业学分基线</h1>
     <el-alert
       type="warning"
       show-icon
       :closable="false"
-      style="margin-bottom: 14px"
+      style="margin-bottom: 16px"
       title="合规红线：要求学分基线（required_credit）严禁使用课程清单小计行自动推导，每条记录必须填写真实培养方案正文原文依据（evidence_text）。"
     />
 
@@ -12,7 +13,6 @@
       <template #header>
         <div class="toolbar">
           <div class="toolbar-left">
-            <span class="title">毕业要求学分基线建档</span>
             <el-input
               v-model="filterMajor"
               placeholder="专业"
@@ -134,7 +134,7 @@
 
     <!-- Batch Import Dialog -->
     <el-dialog v-model="importVisible" title="批量导入基线 (YAML / JSON)" width="460px">
-      <p style="font-size: 13px; color: #475569; margin-top: 0">
+      <p style="font-size: 13px; color: var(--muted-foreground); margin-top: 0">
         支持导入仓库中如 <code>baselines/sample_se_2024.yaml</code> 的基线配置文件。
       </p>
       <input type="file" accept=".yaml,.yml,.json" @change="onImportFile" />
@@ -341,12 +341,5 @@ async function submitImport() {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.title {
-  font-size: 15px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-right: 6px;
 }
 </style>
