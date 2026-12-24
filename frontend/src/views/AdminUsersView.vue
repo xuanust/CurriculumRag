@@ -1,5 +1,6 @@
 <template>
   <div class="page-container">
+    <h1>账号与权限</h1>
     <!-- Card 1: Master Admin Register Key Governance -->
     <el-card shadow="never" class="section-card">
       <template #header>
@@ -33,7 +34,7 @@
         type="info"
         :closable="false"
         show-icon
-        style="margin-bottom: 14px"
+        style="margin-bottom: 16px"
         title="注册普通管理员账号时必须提供此密钥；密钥在数据库中以 AES-256-GCM 加密存储，重置后旧密钥立即失效。"
       />
 
@@ -200,7 +201,7 @@
         type="warning"
         :closable="false"
         show-icon
-        style="margin-bottom: 14px"
+        style="margin-bottom: 16px"
         title="新密钥提交前将经 RSA-OAEP 加密传输，保存后旧密钥立即失效。"
       />
       <el-form label-position="top" @submit.prevent="submitCustomKey">
@@ -434,7 +435,7 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .header-actions,
@@ -446,8 +447,8 @@ onMounted(() => {
 }
 
 .key-panel {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 16px;
 }
@@ -460,19 +461,19 @@ onMounted(() => {
 }
 
 .key-label {
-  font-size: 13.5px;
-  color: #475569;
+  font-size: 14px;
+  color: var(--muted-foreground);
   font-weight: 500;
 }
 
 .key-value {
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
+  background: var(--background);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px 12px;
   font-size: 14px;
   letter-spacing: 0.6px;
-  color: #0f172a;
+  color: var(--foreground);
   min-width: 220px;
 }
 
@@ -481,11 +482,11 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 20px;
-  font-size: 12.5px;
-  color: #64748b;
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 
 .muted {
-  color: #94a3b8;
+  color: var(--muted-foreground);
 }
 </style>

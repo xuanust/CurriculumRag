@@ -1,9 +1,13 @@
 <template>
   <div class="chat-layout">
     <!-- Left Sidebar -->
-    <aside class="chat-sidebar">
+    <button class="sidebar-toggle" type="button" :aria-expanded="sidebarOpen"
+      aria-controls="chat-options" @click="sidebarOpen = !sidebarOpen">
+      {{ sidebarOpen ? '返回问答' : '培养方案与历史会话' }}
+    </button>
+    <aside id="chat-options" class="chat-sidebar" :class="{ open: sidebarOpen }">
       <div class="profile-card">
-        <div class="card-title">培养方案适用口径</div>
+        <div class="card-title">培养方案</div>
 
         <div class="field-group">
           <label class="field-label">专业</label>
@@ -23,7 +27,7 @@
         </div>
 
         <div class="field-group">
-          <label class="field-label">入学年月（系统自动映射对应版本）</label>
+          <label class="field-label">入学年月</label>
           <el-date-picker
             :model-value="studentStore.enrollmentYm"
             type="month"
@@ -73,7 +77,7 @@
       </div>
 
       <div class="sessions-header">
-        <span>我的会话历史</span>
+        <span>历史会话</span>
         <el-button size="small" type="primary" plain @click="startNewSession">
           <el-icon style="margin-right: 2px"><Plus /></el-icon>
           新对话
@@ -86,13 +90,14 @@
           :key="s.sessionKey"
           class="session-item"
           :class="{ active: s.sessionKey === studentStore.activeSessionKey }"
-          @click="selectSession(s)"
         >
-          <div class="session-title" :title="s.title">{{ s.title }}</div>
+          <button type="button" class="session-title" :title="s.title"
+            @click="selectSession(s); sidebarOpen = false">{{ s.title }}</button>
           <el-button
             size="small"
             link
             type="danger"
+            aria-label="删除会话"
             @click.stop="removeSessionItem(s.sessionKey)"
           >
             <el-icon><Delete /></el-icon>
@@ -112,7 +117,7 @@
           @click="handleWipePrivacy"
         >
           <el-icon style="margin-right: 4px"><Delete /></el-icon>
-          一键清除我的成绩与会话
+          清除成绩与会话
         </el-button>
       </div>
     </aside>
@@ -122,16 +127,13 @@
       <div ref="msgScrollRef" class="messages-scroll">
         <!-- Empty State with Demo Questions -->
         <div v-if="messages.length === 0 && !streaming" class="welcome-panel">
-          <div class="welcome-title">
-            {{ studentStore.major }} ·
-            {{ studentStore.resolvedGrade ? `${studentStore.resolvedGrade}版` : '待选有效入学年月' }}培养方案问答
-          </div>
+          <h1 class="welcome-title">{{ studentStore.major || '课程' }}培养方案问答</h1>
           <p class="welcome-desc">
-            支持课程学分/先修/开课学期精准检索、2020/2024 跨版本对比、选课池小计防误判校验及超出范围稳健拒答。
-            点击下方答辩演示示例快速体验：
+            {{ studentStore.resolvedGrade ? '当前使用 ' + studentStore.resolvedGrade + ' 版培养方案。' : '请选择入学年月。' }}
+            选择下方问题，或输入课程名称提问。点击回答中的引用编号可查看原文。
           </p>
           <div class="demo-grid">
-            <div
+            <button type="button"
               v-for="demo in displayedPrompts"
               :key="demo.title"
               class="demo-card"
@@ -140,12 +142,12 @@
               <div class="demo-tag">{{ demo.tag }}</div>
               <div class="demo-q">{{ demo.title }}</div>
               <div class="demo-sub">{{ demo.question }}</div>
-            </div>
+            </button>
           </div>
         </div>
 
         <!-- Messages -->
-        <div v-else class="messages-list" @click="handleCitationClickDelegate">
+        <div v-else class="messages-list" :key="studentStore.activeSessionKey ?? undefined" @click="handleCitationClickDelegate">
           <div v-for="msg in messages" :key="msg.localId" class="msg-row" :class="msg.role">
             <!-- User Bubble -->
             <div v-if="msg.role === 'user'" class="user-bubble">
@@ -204,7 +206,7 @@
                       v-html="formatAnswerHtml(col.text)"
                     />
                     <div v-if="col.citations.length" class="col-cites">
-                      <div
+                      <button type="button"
                         v-for="c in col.citations"
                         :key="c.chunk_id"
                         class="cite-card"
@@ -218,7 +220,7 @@
                         </div>
                         <div class="cite-path">{{ c.path }}</div>
                         <div class="cite-snippet">{{ c.snippet }}</div>
-                      </div>
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -232,9 +234,9 @@
                 v-if="!getCompareColumns(msg) && msg.citations.length > 0"
                 class="citations-wrap"
               >
-                <div class="citations-title">原文溯源引用（点击卡片或 [n] 上标定位原文）</div>
+                <div class="citations-title">引用来源</div>
                 <div class="citations-grid">
-                  <div
+                  <button type="button"
                     v-for="c in msg.citations"
                     :key="`${c.chunk_id}-${c.index}`"
                     class="cite-card"
@@ -249,7 +251,7 @@
                     </div>
                     <div class="cite-path">{{ c.path }}</div>
                     <div class="cite-snippet">{{ c.snippet }}</div>
-                  </div>
+                  </button>
                 </div>
               </div>
 
@@ -345,6 +347,9 @@
             :key="qp.title"
             size="small"
             class="quick-ask-chip"
+            role="button" tabindex="0"
+            @keydown.enter.prevent="useDemoPrompt(qp.question)"
+            @keydown.space.prevent="useDemoPrompt(qp.question)"
             effect="plain"
             @click="useDemoPrompt(qp.question)"
           >
@@ -353,7 +358,7 @@
         </div>
         <div class="composer-controls">
           <el-checkbox v-model="includeEvidenceOnly" size="small">
-            仅返回原文证据（跳过生成）
+            只查原文
           </el-checkbox>
           <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
         </div>
@@ -426,6 +431,7 @@ interface UIMessage {
   showDebug: boolean
 }
 
+const sidebarOpen = ref(false)
 const studentStore = useStudentStore()
 const adminStore = useAdminStore()
 
@@ -469,28 +475,28 @@ const personalPrompts = [
 
 const demoPrompts = [
   {
-    tag: '单课精准查询',
-    title: '课程学分与先修',
+    tag: '单门课程',
+    title: '查询课程学分',
     question: '数据结构这门课有多少学分？',
   },
   {
-    tag: '2020 vs 2024 对比',
-    title: '跨版本差异并列展示',
+    tag: '版本对比',
+    title: '比较不同年份的课程要求',
     question: '对比软件工程2020版和2024版培养方案中数据结构的学分变化',
   },
   {
-    tag: '小计行防误判校验',
-    title: '区分选课池与要求学分',
+    tag: '毕业要求',
+    title: '核对模块学分',
     question: '专业核心课程要求多少学分？',
   },
   {
-    tag: '未知实体拒答',
-    title: '防幻觉实体核查',
+    tag: '课程目录',
+    title: '核对课程是否收录',
     question: '《量子计算导论》这门课几学分？',
   },
   {
-    tag: '超纲问句拒答',
-    title: '前置意图闸门拦截',
+    tag: '适用范围',
+    title: '了解排课问题的回答范围',
     question: '帮我排一下大二的选课课表',
   },
 ]
@@ -563,6 +569,7 @@ async function onYmChange(newYm: string | null) {
 }
 
 async function startNewSession() {
+  sidebarOpen.value = false
   messages.value = []
   await studentStore.createSessionForProfile(studentStore.major, studentStore.enrollmentYm)
 }
@@ -831,36 +838,36 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 <style scoped>
 .chat-layout {
   display: flex;
-  height: calc(100vh - 55px);
+  height: 100%;
   max-width: 1440px;
   margin: 0 auto;
-  background: #ffffff;
-  border-left: 1px solid #e2e8f0;
-  border-right: 1px solid #e2e8f0;
+  background: var(--background);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
 }
 
 .chat-sidebar {
   width: 288px;
   flex-shrink: 0;
-  border-right: 1px solid #e2e8f0;
-  background: #f8fafc;
+  border-right: 1px solid var(--border);
+  background: var(--muted);
   display: flex;
   flex-direction: column;
-  padding: 14px;
+  padding: 16px;
   gap: 12px;
 }
 
 .profile-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: var(--background);
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px;
 }
 
 .card-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--foreground);
   margin-bottom: 10px;
 }
 
@@ -871,7 +878,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 .field-label {
   display: block;
   font-size: 12px;
-  color: #64748b;
+  color: var(--muted-foreground);
   margin-bottom: 4px;
 }
 
@@ -894,23 +901,23 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .version-banner.ok {
-  background: #eff6ff;
-  color: #1e40af;
-  border: 1px solid #bfdbfe;
+  background: var(--muted);
+  color: var(--primary);
+  border: 1px solid var(--border);
 }
 
 .version-banner.error {
-  background: #fef2f2;
-  color: #b91c1c;
-  border: 1px solid #fecaca;
+  background: var(--el-color-danger-light-9);
+  color: var(--danger-text);
+  border: 1px solid var(--el-color-danger-light-5);
 }
 
 .credit-link-box {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px dashed #e2e8f0;
+  border-top: 1px dashed var(--border);
   font-size: 12px;
-  color: #334155;
+  color: var(--foreground);
 }
 
 .credit-link-top {
@@ -921,7 +928,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .mini-link {
-  color: #1d4ed8;
+  color: var(--primary);
   text-decoration: none;
 }
 
@@ -929,9 +936,9 @@ function handleCitationClickDelegate(ev: MouseEvent) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: #475569;
+  color: var(--muted-foreground);
 }
 
 .sessions-list {
@@ -951,22 +958,27 @@ function handleCitationClickDelegate(ev: MouseEvent) {
   border-radius: 8px;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: all 0.15s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .session-item:hover {
-  background: #e2e8f0;
+  background: var(--border);
 }
 
 .session-item.active {
-  background: #eff6ff;
-  border-color: #93c5fd;
-  color: #1d4ed8;
+  background: var(--muted);
+  border-color: var(--border);
+  color: var(--primary);
   font-weight: 600;
 }
 
 .session-title {
-  font-size: 12.5px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -975,7 +987,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .empty-sessions {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--muted-foreground);
   text-align: center;
   padding: 20px 0;
 }
@@ -994,69 +1006,50 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .welcome-panel {
-  max-width: 820px;
-  margin: 28px auto;
+  max-width: 760px;
+  margin: 48px auto 24px;
 }
 
 .welcome-title {
-  font-size: 20px;
-  font-weight: 700;
-  color: #0f172a;
+  font: 600 32px/1.3 var(--font-editorial);
+  margin: 0 0 12px;
 }
 
 .welcome-desc {
-  margin: 8px 0 20px;
-  font-size: 13.5px;
-  color: #64748b;
-  line-height: 1.6;
+  font-size: 14px;
+  color: var(--muted-foreground);
+  line-height: 1.75;
+  margin: 0 0 32px;
 }
 
-.demo-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 12px;
-}
+.demo-grid { border-top: 1px solid var(--border); }
 
 .demo-card {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  padding: 12px 14px;
+  display: grid;
+  width: 100%;
+  grid-template-columns: 104px 1fr 20px;
+  align-items: center;
+  text-align: left;
+  gap: 4px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 16px 8px;
+  color: var(--foreground);
+  background: transparent;
   cursor: pointer;
-  transition: all 0.15s ease;
 }
 
-.demo-card:hover {
-  border-color: #3b82f6;
-  background: #eff6ff;
-  transform: translateY(-1px);
-}
-
-.demo-tag {
-  font-size: 11px;
-  font-weight: 600;
-  color: #1d4ed8;
-  margin-bottom: 4px;
-}
-
-.demo-q {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: #0f172a;
-  margin-bottom: 4px;
-}
-
-.demo-sub {
-  font-size: 12px;
-  color: #64748b;
-  line-height: 1.4;
-}
+.demo-card:hover { background: var(--muted); }
+.demo-tag, .demo-sub { color: var(--muted-foreground); font-size: 13px; }
+.demo-q { font-size: 16px; font-weight: 600; }
+.demo-sub { grid-column: 2; line-height: 1.6; }
+.demo-card::after { content: '↗'; grid-area: 1 / 3; }
 
 .messages-list {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  max-width: 960px;
+  max-width: 760px;
   margin: 0 auto;
 }
 
@@ -1071,8 +1064,8 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .user-bubble {
   max-width: 78%;
-  background: #1d4ed8;
-  color: #ffffff;
+  background: var(--primary);
+  color: var(--primary-foreground);
   padding: 10px 14px;
   border-radius: 12px 12px 2px 12px;
   font-size: 14px;
@@ -1080,21 +1073,15 @@ function handleCitationClickDelegate(ev: MouseEvent) {
   white-space: pre-wrap;
 }
 
-.assistant-bubble {
-  width: 100%;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 14px 16px;
-}
+.assistant-bubble { width: 100%; overflow-wrap: anywhere; }
 
 .stage-bar {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #1d4ed8;
-  background: #eff6ff;
+  color: var(--primary);
+  background: var(--muted);
   padding: 4px 10px;
   border-radius: 999px;
   margin-bottom: 10px;
@@ -1103,33 +1090,33 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 .answer-html {
   font-size: 14px;
   line-height: 1.75;
-  color: #1e293b;
+  color: var(--foreground);
 }
 
 .answer-html :deep(.md-h1) {
   font-size: 17px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--foreground);
   margin: 12px 0 8px;
   padding-bottom: 4px;
-  border-bottom: 2px solid #cbd5e1;
+  border-bottom: 2px solid var(--border);
 }
 
 .answer-html :deep(.md-h2) {
-  font-size: 15.5px;
+  font-size: 16px;
   font-weight: 700;
-  color: #1e3a8a;
+  color: var(--primary);
   margin: 12px 0 6px;
 }
 
 .answer-html :deep(.md-h3),
 .answer-html :deep(.md-h4) {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--foreground);
   margin: 10px 0 6px;
   padding-left: 8px;
-  border-left: 3px solid #3b82f6;
+  border-left: 3px solid var(--primary);
 }
 
 .answer-html :deep(.md-p) {
@@ -1139,10 +1126,10 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 .answer-html :deep(.md-quote) {
   margin: 8px 0;
   padding: 9px 12px;
-  background: #eff6ff;
-  border-left: 4px solid #2563eb;
+  background: var(--muted);
+  border-left: 4px solid var(--primary);
   border-radius: 0 8px 8px 0;
-  color: #1e3a8a;
+  color: var(--primary);
   line-height: 1.65;
 }
 
@@ -1156,25 +1143,25 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .answer-html :deep(.md-strong) {
   font-weight: 700;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .answer-html :deep(.md-code) {
-  background: #e2e8f0;
-  color: #0f172a;
+  background: var(--border);
+  color: var(--foreground);
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 12.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-family: var(--font-mono);
 }
 
 .answer-html :deep(.md-table-wrap) {
   width: 100%;
   overflow-x: auto;
   margin: 10px 0;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #ffffff;
+  background: var(--background);
 }
 
 .answer-html :deep(.md-table) {
@@ -1185,20 +1172,20 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .answer-html :deep(.md-table th) {
-  background: #f1f5f9;
-  color: #0f172a;
+  background: var(--muted);
+  color: var(--foreground);
   font-weight: 700;
   padding: 8px 10px;
-  border-bottom: 1px solid #cbd5e1;
-  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   white-space: nowrap;
 }
 
 .answer-html :deep(.md-table td) {
   padding: 7px 10px;
-  border-bottom: 1px solid #e2e8f0;
-  border-right: 1px solid #f1f5f9;
-  color: #334155;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--muted);
+  color: var(--foreground);
   vertical-align: top;
 }
 
@@ -1208,7 +1195,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .answer-html :deep(.md-table tbody tr:nth-child(even)) {
-  background: #f8fafc;
+  background: var(--muted);
 }
 
 .answer-html :deep(.md-table tbody tr:last-child td) {
@@ -1226,13 +1213,13 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .answer-html :deep(.md-hr) {
   border: none;
-  border-top: 1px dashed #cbd5e1;
+  border-top: 1px dashed var(--border);
   margin: 10px 0;
 }
 
 .refusal-card {
-  background: #fef2f2;
-  border: 1px solid #fecaca;
+  background: var(--el-color-danger-light-9);
+  border: 1px solid var(--el-color-danger-light-5);
   border-radius: 8px;
   padding: 12px 14px;
 }
@@ -1245,28 +1232,28 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .refusal-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
-  color: #991b1b;
+  color: var(--danger-text);
 }
 
 .refusal-body {
   font-size: 14px;
-  color: #7f1d1d;
+  color: var(--danger-text);
   line-height: 1.6;
 }
 
 .refusal-sub,
 .refusal-scope {
   margin-top: 6px;
-  font-size: 12.5px;
-  color: #b91c1c;
+  font-size: 13px;
+  color: var(--danger-text);
 }
 
 .compare-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  gap: 16px;
 }
 
 @media (max-width: 900px) {
@@ -1276,8 +1263,8 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .compare-col {
-  background: #ffffff;
-  border: 1px solid #dbeafe;
+  background: var(--background);
+  border: 1px solid var(--muted);
   border-radius: 8px;
   padding: 12px;
 }
@@ -1285,7 +1272,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 .compare-col-head {
   margin-bottom: 8px;
   padding-bottom: 6px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid var(--muted);
 }
 
 .col-cites {
@@ -1296,35 +1283,38 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 }
 
 .citations-wrap {
-  margin-top: 14px;
+  margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--border);
 }
 
 .citations-title {
   font-size: 12px;
   font-weight: 600;
-  color: #64748b;
+  color: var(--muted-foreground);
   margin-bottom: 8px;
 }
 
 .citations-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
   gap: 8px;
 }
 
 .cite-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  text-align: left;
+  color: inherit;
+  min-width: 0;
+  background: var(--background);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 9px 11px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .cite-card:hover {
-  border-color: #3b82f6;
+  border-color: var(--primary);
   box-shadow: 0 2px 6px rgba(59, 130, 246, 0.12);
 }
 
@@ -1338,24 +1328,24 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .cite-badge {
   font-weight: 700;
-  color: #1d4ed8;
-  font-size: 12.5px;
+  color: var(--primary);
+  font-size: 13px;
 }
 
 .cite-doc {
   font-size: 12px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .cite-page {
-  font-size: 11.5px;
-  color: #64748b;
+  font-size: 12px;
+  color: var(--muted-foreground);
 }
 
 .cite-path {
-  font-size: 11.5px;
-  color: #64748b;
+  font-size: 12px;
+  color: var(--muted-foreground);
   margin-bottom: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1364,7 +1354,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .cite-snippet {
   font-size: 12px;
-  color: #475569;
+  color: var(--muted-foreground);
   line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1375,7 +1365,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 .msg-meta-bar {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px dashed #e2e8f0;
+  border-top: 1px dashed var(--border);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1391,22 +1381,22 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .debug-panel {
   margin-top: 10px;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
+  background: var(--background);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .debug-line {
   margin-bottom: 4px;
-  color: #334155;
+  color: var(--foreground);
 }
 
 .composer-box {
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--border);
   padding: 10px 24px 14px;
-  background: #ffffff;
+  background: var(--background);
 }
 
 .quick-ask-bar {
@@ -1419,7 +1409,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .quick-ask-label {
   font-size: 12px;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .quick-ask-chip {
@@ -1435,7 +1425,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .composer-hint {
   font-size: 12px;
-  color: #94a3b8;
+  color: var(--muted-foreground);
 }
 
 .composer-input-row {
@@ -1447,5 +1437,48 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 .send-btn {
   height: 54px;
   min-width: 82px;
+}
+
+.sidebar-toggle { display: none; }
+.chat-sidebar { overflow-y: auto; }
+.chat-stage, .messages-scroll { min-height: 0; min-width: 0; }
+.composer-box { width: min(100%, 808px); margin: 0 auto; }
+@media (max-width: 760px) {
+  .chat-layout { flex-direction: column; position: relative; overflow: clip; }
+  .sidebar-toggle {
+    display: block;
+    padding: 12px;
+    border: none;
+    background: var(--muted);
+    color: var(--foreground);
+  }
+  .sidebar-toggle { height: 48px; flex: none; }
+  .chat-sidebar {
+    position: absolute;
+    inset: 48px 0 0;
+    width: 100%;
+    z-index: 2;
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition: transform var(--dur-slow) var(--ease-standard), visibility 0s var(--dur-slow);
+  }
+  .chat-sidebar.open {
+    visibility: visible;
+    transform: translateX(0);
+    transition-delay: 0s;
+  }
+  .chat-stage {
+    transition: opacity var(--dur-base) var(--ease-standard), visibility 0s var(--dur-base);
+  }
+  .chat-sidebar.open + .chat-stage { visibility: hidden; opacity: 0; pointer-events: none; }
+  .chat-sidebar:not(.open) + .chat-stage { transition-delay: 0s; }
+  .composer-hint { display: none; }
+  .messages-scroll, .composer-box { padding: 12px 16px; }
+  .welcome-panel { margin: 16px auto; }
+  .welcome-title { font-size: 24px; }
+  .demo-card { grid-template-columns: 1fr 20px; }
+  .demo-card::after { grid-area: 1 / 2; }
+  .demo-sub, .demo-q { grid-column: 1; }
+  .send-btn { min-width: 60px; }
 }
 </style>

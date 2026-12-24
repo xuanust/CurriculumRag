@@ -1,52 +1,17 @@
 <template>
   <div class="auth-page">
+    <header class="auth-bar">
+      <span>CRAG <small>培养方案助手</small></span>
+      <AppearanceMenu />
+    </header>
     <div class="auth-shell">
-      <!-- Left Brand Panel -->
       <section class="brand-panel">
-        <div class="brand-top">
-          <span class="brand-badge">CRAG</span>
-          <span class="brand-ver">v2.0</span>
-        </div>
-        <h1 class="brand-heading">课程培养方案智能问答与学分分析系统</h1>
-        <p class="brand-desc">
-          面向多学院、多版本培养方案的可溯源 RAG 问答与学分归集分析平台。
-          请登录账号以访问对应角色工作台。
-        </p>
-
-        <div class="security-list">
-          <div class="sec-item">
-            <el-icon><Lock /></el-icon>
-            <span>RSA-OAEP-SHA256 前端传输加密，抓包无明文</span>
-          </div>
-          <div class="sec-item">
-            <el-icon><Checked /></el-icon>
-            <span>scrypt 加盐慢哈希存库与令牌版本即时吊销</span>
-          </div>
-          <div class="sec-item">
-            <el-icon><Setting /></el-icon>
-            <span>普通用户 / 管理员 / 主管理员三层权限隔离</span>
-          </div>
-        </div>
+        <h1>课程培养方案<br />问答与学分分析</h1>
+        <p>按专业和入学年份查找课程要求，核对原文，了解毕业还差多少学分。</p>
       </section>
-
-      <!-- Right Login Card -->
       <section class="form-panel">
-        <div class="form-head">
-          <h2>账号登录</h2>
-          <p class="form-sub">
-            {{
-              loginMode === 'admin'
-                ? '管理员 / 主管理员登录后进入管理后台工作台'
-                : '普通用户登录后进入纯净学生端问答与学分分析'
-            }}
-          </p>
-        </div>
-
-        <el-radio-group v-model="loginMode" class="mode-switch" size="default">
-          <el-radio-button value="user">普通用户登录</el-radio-button>
-          <el-radio-button value="admin">管理员登录</el-radio-button>
-        </el-radio-group>
-
+        <h2>账号登录</h2>
+        <RoleSwitch v-model="loginMode" />
         <el-form
           ref="formRef"
           :model="form"
@@ -74,16 +39,11 @@
               :prefix-icon="Lock"
               autocomplete="current-password"
               size="large"
-              @keyup.enter="handleSubmit"
             />
           </el-form-item>
 
           <div class="form-options">
             <el-checkbox v-model="form.rememberMe">7 天内记住登录</el-checkbox>
-            <span class="crypto-pill">
-              <el-icon><Lock /></el-icon>
-              <span>已启用 RSA-OAEP 加密传输</span>
-            </span>
           </div>
 
           <el-alert
@@ -92,7 +52,7 @@
             type="error"
             show-icon
             :closable="false"
-            style="margin-bottom: 14px"
+            style="margin-bottom: 16px"
           />
 
           <el-button
@@ -116,10 +76,12 @@
 </template>
 
 <script setup lang="ts">
+import RoleSwitch from '@/components/RoleSwitch.vue'
+import AppearanceMenu from '@/components/AppearanceMenu.vue'
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Checked, Lock, Setting, User } from '@element-plus/icons-vue'
+import { Lock, User } from '@element-plus/icons-vue'
 import { useAdminStore } from '@/stores/admin'
 import { useAuthStore } from '@/stores/auth'
 
@@ -195,176 +157,3 @@ async function handleSubmit() {
   }
 }
 </script>
-
-<style scoped>
-.auth-page {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: linear-gradient(135deg, #eff6ff 0%, #f4f6fa 45%, #e2e8f0 100%);
-}
-
-.auth-shell {
-  width: 100%;
-  max-width: 920px;
-  display: grid;
-  grid-template-columns: 1.05fr 1fr;
-  background: #ffffff;
-  border-radius: 16px;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 20px 45px -20px rgba(15, 23, 42, 0.18);
-  overflow: hidden;
-}
-
-.brand-panel {
-  background: linear-gradient(160deg, #1d4ed8 0%, #1e3a8a 100%);
-  color: #ffffff;
-  padding: 40px 36px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-
-.brand-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 18px;
-}
-
-.brand-badge {
-  background: rgba(255, 255, 255, 0.2);
-  color: #ffffff;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.6px;
-}
-
-.brand-ver {
-  font-size: 12px;
-  opacity: 0.8;
-}
-
-.brand-heading {
-  margin: 0 0 14px;
-  font-size: 24px;
-  line-height: 1.38;
-  font-weight: 700;
-}
-
-.brand-desc {
-  margin: 0 0 28px;
-  font-size: 14px;
-  line-height: 1.7;
-  color: rgba(255, 255, 255, 0.88);
-}
-
-.security-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.sec-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.92);
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  padding: 10px 12px;
-  border-radius: 8px;
-}
-
-.form-panel {
-  padding: 40px 36px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-
-.form-head h2 {
-  margin: 0;
-  font-size: 22px;
-  color: #0f172a;
-}
-
-.form-sub {
-  margin: 6px 0 18px;
-  font-size: 13px;
-  color: #64748b;
-}
-
-.mode-switch {
-  display: flex;
-  margin-bottom: 18px;
-}
-
-.mode-switch :deep(.el-radio-button) {
-  flex: 1;
-}
-
-.mode-switch :deep(.el-radio-button__inner) {
-  width: 100%;
-}
-
-.form-options {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: -4px 0 16px;
-}
-
-.crypto-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  color: #047857;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-
-.submit-btn {
-  width: 100%;
-  font-weight: 600;
-}
-
-.auth-footer {
-  margin-top: 20px;
-  text-align: center;
-  font-size: 13.5px;
-  color: #64748b;
-}
-
-.auth-link {
-  color: #1d4ed8;
-  font-weight: 600;
-  text-decoration: none;
-  margin-left: 4px;
-}
-
-.auth-link:hover {
-  text-decoration: underline;
-}
-
-@media (max-width: 780px) {
-  .auth-shell {
-    grid-template-columns: 1fr;
-  }
-  .brand-panel {
-    padding: 28px 24px;
-  }
-  .form-panel {
-    padding: 28px 24px;
-  }
-}
-</style>
