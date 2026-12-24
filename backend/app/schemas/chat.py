@@ -46,7 +46,7 @@ class CreateSessionResponse(BaseModel):
 
 
 class ChatQueryOptions(BaseModel):
-    top_k: int = 30
+    top_k: int = Field(default=30, ge=1, le=100)
     include_evidence_only: bool = False
     debug: bool = False
     student_hash: str | None = None
@@ -54,7 +54,7 @@ class ChatQueryOptions(BaseModel):
 
 class ChatQueryRequest(BaseModel):
     session_key: str | None = None
-    question: str = Field(..., min_length=1, max_length=2000)
+    question: str = Field(..., min_length=1, max_length=2000, pattern=r"\S")
     major: str | None = None
     enrollment_ym: str | None = None
     grade: int | None = None

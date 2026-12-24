@@ -224,6 +224,7 @@ class CreditAggregator:
         source: str = "paste",
         manual_overrides: dict[str, str] | None = None,
         user_id: int | None = None,
+        commit: bool = True,
     ) -> list[StudentTranscript]:
         """Persist transcript records with 4-level module mapping (replacing prior rows for student_hash)."""
         db.query(StudentTranscript).filter(
@@ -430,7 +431,10 @@ class CreditAggregator:
             db.add(rec)
             inserted.append(rec)
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return inserted
 
     def summarize(
@@ -441,6 +445,7 @@ class CreditAggregator:
         grade: int | None,
         major: str | None = None,
         manual_overrides: dict[str, str] | None = None,
+        commit: bool = True,
     ) -> CreditAnalyzeResponse:
         target_major = major or self.settings.default_major
         records = (
@@ -467,7 +472,8 @@ class CreditAggregator:
                     rec.module_code = chosen
                     rec.match_method = "manual"
                     rec.match_status = "manual"
-            db.commit()
+            if commit:
+                db.commit()
 
         raw_total_credit = round(sum(r.credit for r in records), 2)
 
@@ -734,6 +740,7 @@ class CreditAggregator:
         )
 
         if not passed:
+            db.rollback()
             db.add(
                 AuditLog(
                     ts=now_iso(),

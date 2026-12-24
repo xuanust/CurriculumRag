@@ -15,6 +15,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.core.config import now_iso
 from app.db.models import Chunk, Course, Document, EvalCase
 from app.db.session import get_session_factory
+from app.modules.eval.evidence import resolve_evidence
 
 DEFAULT_TESTSET = REPO_ROOT / "eval" / "testset" / "testset_v1.jsonl"
 
@@ -58,6 +59,7 @@ def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]
         own_db = True
 
     try:
+        errors.extend(resolve_evidence(db, cases))
         chunk_reuse: Counter[int] = Counter()
         for c in cases:
             uid = c.get("case_uid", "?")
@@ -142,6 +144,9 @@ def import_to_db(testset_path: Path = DEFAULT_TESTSET) -> int:
     db = get_session_factory()()
     ts = now_iso()
     try:
+        errors = resolve_evidence(db, cases)
+        if errors:
+            raise ValueError("\n".join(errors))
         for c in cases:
             uid = c["case_uid"]
             row = db.query(EvalCase).filter(EvalCase.case_uid == uid).first()

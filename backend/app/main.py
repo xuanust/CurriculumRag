@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -43,6 +44,15 @@ def create_app() -> FastAPI:
     @app.exception_handler(AppError)
     async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # FastAPI's default payload can echo uploaded grades or authentication fields.
+        issues = [{"loc": e["loc"], "type": e["type"]} for e in exc.errors()]
+        field = ".".join(str(p) for p in issues[0]["loc"][1:]) if issues else ""
+        message = f"请检查参数 {field} 的格式或取值" if field else "请求参数格式错误"
+        error = AppError("INVALID_REQUEST", message, 422, detail={"issues": issues})
+        return JSONResponse(status_code=422, content=error.to_payload())
 
     app.include_router(health_router)
     app.include_router(auth_router)

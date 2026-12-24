@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -105,6 +106,7 @@ class DocumentAdminService:
         self.parser = Parser()
         self.chunker = Chunker()
         self._op_lock = asyncio.Lock()
+        self._active_task: asyncio.Task[None] | None = None
         self._tasks: dict[str, TaskRecord] = {}
 
     def get_task(self, task_id: str) -> TaskRecord | None:
@@ -167,14 +169,27 @@ class DocumentAdminService:
         eff_dtype = doc_type or inferred.get("doc_type") or "plan"
         eff_ver = version_tag or inferred.get("version_tag") or "v1"
         eff_code = doc_code or inferred.get("doc_code") or f"DOC-{eff_grade}-{eff_dtype.upper()}-{eff_ver}"
+        if not content:
+            raise AppError("EMPTY_DOCUMENT", "文档内容为空", 422)
+        if not re.fullmatch(r"[\w-][\w.-]{0,119}", eff_code) or eff_code.endswith("."):
+            raise AppError("INVALID_DOC_CODE", "文档编号只能使用文字、数字、下划线、点和连字符", 422)
+        if eff_dtype not in {"plan", "syllabus", "baseline", "transcript"} or revision_status not in {
+            "draft", "final", "superseded"
+        }:
+            raise AppError("INVALID_DOCUMENT", "文档类型或修订状态不正确", 422)
+        if is_answerable not in (0, 1) or not 1000 <= eff_grade <= 9999:
+            raise AppError("INVALID_DOCUMENT", "文档年份或问答开关不正确", 422)
         if db.query(Document).filter(Document.doc_code == eff_code).first():
-            eff_code = f"{eff_code}-{sha256[:6]}"
+            eff_code = f"{eff_code}-{uuid.uuid4().hex[:12]}"
 
         eff_ym = effective_from_ym or f"{eff_grade:04d}-09"
+        if not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", eff_ym):
+            raise AppError("INVALID_DOCUMENT", "生效年月应为 YYYY-MM", 422)
         raw_dir = self.settings.data_path / "raw"
         raw_dir.mkdir(parents=True, exist_ok=True)
-        dest = raw_dir / f"{eff_code}{ext}"
-        dest.write_bytes(content)
+        dest = raw_dir / f"{uuid.uuid4().hex}{ext}"
+        with dest.open("xb") as output:
+            output.write(content)
 
         doc = Document(
             doc_code=eff_code,
@@ -500,7 +515,7 @@ class DocumentAdminService:
             return {"embedded": 0, "skipped": 0, "failed": 0}
 
         q = db.query(Chunk)
-        if doc_ids:
+        if doc_ids is not None:
             q = q.filter(Chunk.document_id.in_(doc_ids))
         if not force:
             q = q.filter(Chunk.embed_status != "done")
@@ -544,7 +559,7 @@ class DocumentAdminService:
         doc = db.query(Document).filter(Document.id == doc_id).first()
         if not doc:
             raise AppError("DOC_NOT_FOUND", f"文档 {doc_id} 不存在", status_code=404)
-        if self._op_lock.locked():
+        if self._busy():
             raise AppError(
                 "TASK_CONFLICT",
                 "已有解析或索引重建任务正在执行，请稍后再试",
@@ -565,7 +580,7 @@ class DocumentAdminService:
                         rec.status = "failed"
                         rec.error = "Document deleted"
                         return
-                    stats = self.parse_and_persist_sync(tdb, tdoc)
+                    stats = await asyncio.to_thread(self.parse_and_persist_sync, tdb, tdoc)
                     rec.progress = 0.6
                     if self.embed.available:
                         emb_res = await self.embed_pending_chunks(tdb, doc_ids=[doc_id])
@@ -579,7 +594,7 @@ class DocumentAdminService:
                 finally:
                     tdb.close()
 
-        asyncio.create_task(_runner())
+        self._active_task = asyncio.create_task(_runner())
         return {
             "task_id": task_id,
             "doc_id": doc.id,
@@ -592,14 +607,22 @@ class DocumentAdminService:
     ) -> dict[str, Any]:
         """Trigger serial-locked index rebuild (skip if corpus_hash unchanged unless force)."""
         chash = compute_corpus_hash(db)
-        if self._op_lock.locked():
+        if self._busy():
             raise AppError(
                 "TASK_CONFLICT",
                 "已有解析或索引重建任务正在执行",
                 status_code=409,
             )
 
-        pending_cnt = db.query(Chunk).filter(Chunk.embed_status != "done").count()
+        doc_ids = None
+        pending = db.query(Chunk).filter(Chunk.embed_status != "done")
+        if doc_codes:
+            docs = db.query(Document.id, Document.doc_code).filter(Document.doc_code.in_(doc_codes)).all()
+            if set(doc_codes) - {d.doc_code for d in docs}:
+                raise AppError("DOC_NOT_FOUND", "指定的文档编号不存在", status_code=404)
+            doc_ids = [d.id for d in docs]
+            pending = pending.filter(Chunk.document_id.in_(doc_ids))
+        pending_cnt = pending.count()
         if not force and pending_cnt == 0 and not doc_codes:
             return {"task_id": None, "status": "skipped", "corpus_hash": chash}
 
@@ -612,20 +635,15 @@ class DocumentAdminService:
                 factory = get_session_factory()
                 tdb = factory()
                 try:
-                    doc_ids: list[int] | None = None
-                    if doc_codes:
-                        doc_ids = [
-                            d.id
-                            for d in tdb.query(Document)
-                            .filter(Document.doc_code.in_(doc_codes))
-                            .all()
-                        ]
                     emb_res = await self.embed_pending_chunks(
                         tdb, doc_ids=doc_ids, force=force
                     )
                     self.index_manager.invalidate()
                     # Warm BM25 + matrix cache per online major/grade
-                    for d in tdb.query(Document).filter(Document.revision_status == "final").all():
+                    targets = tdb.query(Document).filter(Document.revision_status == "final")
+                    if doc_ids is not None:
+                        targets = targets.filter(Document.id.in_(doc_ids))
+                    for d in targets:
                         self.index_manager.get_partition(
                             tdb,
                             d.major,
@@ -645,8 +663,14 @@ class DocumentAdminService:
                 finally:
                     tdb.close()
 
-        asyncio.create_task(_runner())
+        self._active_task = asyncio.create_task(_runner())
         return {"task_id": task_id, "status": "running", "corpus_hash": chash}
+
+    def _busy(self) -> bool:
+        # Cover the scheduling gap before the background coroutine acquires its lock.
+        return self._op_lock.locked() or (
+            self._active_task is not None and not self._active_task.done()
+        )
 
     async def update_table_block(
         self,
@@ -655,6 +679,14 @@ class DocumentAdminService:
         payload: TableBlockEditRequest,
     ) -> dict[str, Any]:
         """Online table editor save: re-chunk single block, incrementally re-embed, sync courses."""
+        if self._busy():
+            raise AppError("TASK_CONFLICT", "索引任务正在执行，请稍后再编辑", status_code=409)
+        async with self._op_lock:
+            return await self._update_table_block(db, block_id, payload)
+
+    async def _update_table_block(
+        self, db: Session, block_id: int, payload: TableBlockEditRequest
+    ) -> dict[str, Any]:
         blk = db.query(Block).filter(Block.id == block_id).first()
         if not blk:
             raise AppError("BLOCK_NOT_FOUND", f"块 {block_id} 不存在", status_code=404)
@@ -888,7 +920,7 @@ class DocumentAdminService:
         ).all()
 
     def upsert_baseline(
-        self, db: Session, item: BaselineInput
+        self, db: Session, item: BaselineInput, *, commit: bool = True
     ) -> CurriculumBaseline:
         if not item.evidence_text.strip():
             raise AppError(
@@ -918,8 +950,10 @@ class DocumentAdminService:
             existing.confirmed_at = ts if item.status == "confirmed" else existing.confirmed_at
             existing.note = item.note
             existing.updated_at = ts
-            db.commit()
-            db.refresh(existing)
+            if commit:
+                db.commit()
+            else:
+                db.flush()
             return existing
 
         bl = CurriculumBaseline(
@@ -940,8 +974,10 @@ class DocumentAdminService:
             updated_at=ts,
         )
         db.add(bl)
-        db.commit()
-        db.refresh(bl)
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return bl
 
     def delete_baseline(self, db: Session, baseline_id: int) -> None:
@@ -962,8 +998,11 @@ class DocumentAdminService:
     def import_baselines(
         self, db: Session, items: list[BaselineInput]
     ) -> dict[str, int]:
-        count = 0
-        for item in items:
-            self.upsert_baseline(db, item)
-            count += 1
-        return {"imported": count}
+        try:
+            for item in items:
+                self.upsert_baseline(db, item, commit=False)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return {"imported": len(items)}

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 
 from app.api.deps import ServiceRegistry, get_registry
 from app.core.auth import require_user
@@ -22,7 +23,6 @@ from app.schemas.credit import (
     LatestCreditResponse,
     ParsePasteRequest,
     ParsePasteResponse,
-    PasteTranscriptRow,
 )
 
 router = APIRouter(prefix="/api/credit", tags=["credit"])
@@ -33,9 +33,34 @@ def parse_paste(
     req: ParsePasteRequest,
     _user: User = Depends(require_user),
 ) -> ParsePasteResponse:
-    return parse_paste_transcript(
-        html=req.html, text=req.text, existing_rows=req.existing_rows
-    )
+    try:
+        return parse_paste_transcript(
+            html=req.html, text=req.text, existing_rows=req.existing_rows
+        )
+    except ValueError as exc:
+        raise AppError("INVALID_TRANSCRIPT", "请检查粘贴的成绩和学分", 422) from exc
+
+
+async def _read_transcript(request: Request) -> tuple[CreditAnalyzeRequest, str]:
+    if "multipart/form-data" not in request.headers.get("content-type", "").lower():
+        return CreditAnalyzeRequest.model_validate(await request.json()), "paste"
+
+    async with request.form(max_files=1) as form:
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile) or not upload.filename:
+            raise AppError("MISSING_FILE", "请上传 .xlsx 或 .csv 成绩单", 422)
+        req = CreditAnalyzeRequest(
+            major=str(form.get("major") or "软件工程"),
+            enrollment_ym=str(form.get("enrollment_ym") or "").strip() or None,
+            grade=form.get("grade") or None,
+            manual_overrides=json.loads(str(form.get("manual_overrides") or "{}")),
+        )
+        limit = 5 * 1024 * 1024
+        content = await upload.read(limit + 1)
+        if len(content) > limit:
+            raise AppError("FILE_TOO_LARGE", "成绩单不能超过 5 MB", 413)
+        req.rows = await run_in_threadpool(parse_transcript_file, upload.filename, content)
+        return req, "excel" if upload.filename.lower().endswith(".xlsx") else "csv"
 
 
 @router.post("/analyze", response_model=CreditAnalyzeResponse)
@@ -45,35 +70,20 @@ async def analyze_credit(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> CreditAnalyzeResponse:
-    ctype = (request.headers.get("content-type") or "").lower()
-    vr = VersionResolver()
-    student_hash = f"uid_{current_user.id}"
+    try:
+        req, source = await _read_transcript(request)
+    except ValueError as exc:
+        raise AppError("INVALID_TRANSCRIPT", "请检查成绩单、年级和手动归类参数", 422) from exc
+    return await run_in_threadpool(_analyze, db, reg, current_user.id, req, source)
 
-    if "multipart/form-data" in ctype:
-        form = await request.form()
-        major = str(form.get("major") or "软件工程")
-        enrollment_ym = str(form.get("enrollment_ym") or "").strip() or None
-        raw_grade = form.get("grade")
-        grade = int(raw_grade) if raw_grade not in (None, "") else None
-        overrides_raw = form.get("manual_overrides")
-        manual_overrides: dict[str, str] = (
-            json.loads(str(overrides_raw)) if overrides_raw else {}
-        )
-        up = form.get("file")
-        if up is None or not hasattr(up, "read"):
-            raise AppError("MISSING_FILE", "请上传 .xlsx 或 .csv 成绩单", status_code=422)
-        content = await up.read()
-        rows = parse_transcript_file(getattr(up, "filename", "transcript.csv"), content)
-        source = "excel" if str(getattr(up, "filename", "")).lower().endswith(".xlsx") else "csv"
-    else:
-        body = await request.json()
-        req = CreditAnalyzeRequest(**body)
-        major = req.major
-        enrollment_ym = req.enrollment_ym
-        grade = req.grade
-        manual_overrides = req.manual_overrides
-        rows = req.rows
-        source = "paste"
+
+def _analyze(
+    db: Session, reg: ServiceRegistry, user_id: int, req: CreditAnalyzeRequest, source: str
+) -> CreditAnalyzeResponse:
+    vr = VersionResolver()
+    student_hash = f"uid_{user_id}"
+    major, enrollment_ym, grade = req.major, req.enrollment_ym, req.grade
+    rows, manual_overrides = req.rows, req.manual_overrides
 
     if enrollment_ym and grade is None:
         mapped_g, err = vr.map_enrollment_ym_to_grade(db, enrollment_ym, major)
@@ -90,16 +100,20 @@ async def analyze_credit(
             rows=rows,
             source=source,
             manual_overrides=manual_overrides,
-            user_id=current_user.id,
+            user_id=user_id,
+            commit=False,
         )
 
-    return reg.credit.summarize(
+    summary = reg.credit.summarize(
         db,
         student_hash,
         grade=grade,
         major=major,
         manual_overrides=manual_overrides,
+        commit=False,
     )
+    db.commit()
+    return summary
 
 
 @router.get("/gap", response_model=GapReportResponse)

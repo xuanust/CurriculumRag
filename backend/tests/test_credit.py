@@ -335,55 +335,48 @@ def test_personal_analysis_intent_routing_and_verifier_hybrid(db_session):
     asyncio.run(_chk())
 
 
-def test_real_db_gen_ed_analysis_if_present():
-    from app.core.config import REPO_ROOT
-    from app.db.session import create_sqlite_engine
-    from sqlalchemy.orm import sessionmaker
+def test_gen_ed_analysis(db_session):
+    raw = (REPO_ROOT / "docs" / "测试成绩单.txt").read_text(encoding="utf-8")
+    parsed = parse_paste_transcript(html=None, text=raw)
+    agg = CreditAggregator()
+    agg.import_transcript(
+        db_session, student_hash="sample", major="软件工程", grade=2020,
+        rows=parsed.parsed_rows,
+    )
+    profile = agg.build_chat_profile(
+        db_session,
+        "sample",
+        grade=2020,
+        major="软件工程",
+        question="我的通识教育课程还需修读哪个类别的",
+    )
+    ge = profile["gen_ed_analysis"]
+    assert ge["division"] == "理工学部"
+    missing_names = {c["category"] for c in ge["missing_required_categories"]}
+    assert missing_names == {"国学经典与中华文化", "审美鉴赏与博雅技艺"}
+    assert "生态环境与生命关怀" not in missing_names
+    ep = ge["elective_pool_status"]
+    assert ep is not None and ep["required_credit"] == 4.0
+    assert ep["earned_credit"] == 4.0 and ep["gap"] == 0.0
+    passed_elec_names = {c["category"] for c in ep["passed_elective_categories"]}
+    assert {"文明对话与世界视野", "科学探索与技术创新"} == passed_elec_names
+    assert any("家具设计与赏析" == f["course_name"] for f in ge["failed_categories"])
 
-    real_db = REPO_ROOT / "backend" / "data" / "curriculum.db"
-    if not real_db.is_file():
-        return
-    eng = create_sqlite_engine(real_db)
-    sess = sessionmaker(bind=eng)()
-    try:
-        agg = CreditAggregator()
-        profile = agg.build_chat_profile(
-            sess,
-            "uid_1",
-            grade=2020,
-            major="软件工程",
-            question="我的通识教育课程还需修读哪个类别的",
-        )
-        ge = profile["gen_ed_analysis"]
-        assert ge["division"] == "理工学部"
-        missing_names = {c["category"] for c in ge["missing_required_categories"]}
-        assert missing_names == {"国学经典与中华文化", "审美鉴赏与博雅技艺"}
-        assert "生态环境与生命关怀" not in missing_names
-        ep = ge["elective_pool_status"]
-        assert ep is not None and ep["required_credit"] == 4.0
-        assert ep["earned_credit"] == 4.0 and ep["gap"] == 0.0
-        passed_elec_names = {c["category"] for c in ep["passed_elective_categories"]}
-        assert {"文明对话与世界视野", "科学探索与技术创新"} == passed_elec_names
-        assert any("家具设计与赏析" == f["course_name"] for f in ge["failed_categories"])
-
-        # Verify humanities/social science 2020 division mandatory modules
-        news_profile = agg.build_chat_profile(
-            sess,
-            "_nonexistent_news_check",
-            grade=2020,
-            major="新闻学",
-            question="通识教育必选哪些类别？",
-        )
-        news_ge = news_profile["gen_ed_analysis"]
-        assert news_ge["division"] == "人文社科学部"
-        assert {c["category"] for c in news_ge["missing_required_categories"]} == {
-            "国学经典与中华文化",
-            "数据科学与人工智能",
-            "科学探索与技术创新",
-        }
-    finally:
-        sess.close()
-        eng.dispose()
+    # Verify humanities/social science 2020 division mandatory modules
+    news_profile = agg.build_chat_profile(
+        db_session,
+        "_nonexistent_news_check",
+        grade=2020,
+        major="新闻学",
+        question="通识教育必选哪些类别？",
+    )
+    news_ge = news_profile["gen_ed_analysis"]
+    assert news_ge["division"] == "人文社科学部"
+    assert {c["category"] for c in news_ge["missing_required_categories"]} == {
+        "国学经典与中华文化",
+        "数据科学与人工智能",
+        "科学探索与技术创新",
+    }
 
 
 def test_markdown_formatted_answer_verification_and_metrics(db_session):
