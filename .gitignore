@@ -8,7 +8,9 @@ dist/
 .venv/
 venv/
 env/
-.python-version
+.python/
+.tools/
+.uv-cache/
 
 # ---- 测试 / 缓存 ----
 .pytest_cache/

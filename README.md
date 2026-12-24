@@ -45,7 +45,7 @@
 
 | 层级 | 技术选型 |
 |---|---|
-| 后端框架 | Python 3.11+（实测 3.13.1）、FastAPI 0.115、Uvicorn、Pydantic v2、pydantic-settings、sse-starlette |
+| 后端框架 | Python 3.12（`.python-version` 锁定，Windows 下自动隔离至 `.python/`；兼容 3.11+）、FastAPI（`>=0.115,<1.0`）、Uvicorn、Pydantic v2、pydantic-settings |
 | 数据库与存储 | SQLAlchemy 2.0 + SQLite WAL 模式（16 张表，向量存 BLOB，BM25 索引缓存为 `.pkl`） |
 | 文档解析与检索 | `pdfplumber`、`pymupdf`、`python-docx`、`openpyxl`、`numpy`、`rank-bm25`、`jieba`、`rapidfuzz`、`PyYAML` |
 | 前端框架 | Vue 3.5、Vite 6、TypeScript 5.6、Element Plus 2.9、Pinia 2.3、Vue Router 4.5 |
@@ -71,7 +71,9 @@ flowchart LR
 
 开发前请确认本机已安装：
 
-1. **Python 3.11 及以上**（建议项目根目录使用 `.venv` 虚拟环境）
+1. **Python 环境**：
+   - **Windows**：**无需**提前在宿主机安装全局 Python！直接运行根目录 [`start_server.bat`](start_server.bat) 会自动在项目目录内下载便携版 `uv`（`.tools/`）和独立 **Python 3.12**（`.python/`），并创建隔离的 `.venv/`，全程不修改系统 `PATH`、不污染宿主机环境；
+   - **macOS / Linux**：需已安装 **Python 3.12**（或 3.11+），建议使用项目根目录 `.venv` 虚拟环境。
 2. **Node.js 20 及以上 & npm**（用于前端开发与构建）
 3. **两个外部 API Key**（本地开发与完整问答/向量化必需）：
    - **DeepSeek API Key**：前往 DeepSeek 开放平台控制台创建；
@@ -149,30 +151,37 @@ flowchart LR
 
 由于 `backend/data/`（SQLite 数据库、切片向量、BM25 缓存）和 `frontend/dist/`（前端编译产物）均在 `.gitignore` 中，**每位新协作者克隆仓库后都需完成以下 3 步**（前提：已按第四章配好 `.env`）：
 
-### Step 1：安装后端 Python 依赖
+### Step 1：初始化项目隔离的 Python 3.12 与后端依赖
 
-在项目根目录执行：
-
-```bash
-python -m venv .venv
-```
-
-激活虚拟环境并安装依赖：
-
-- **Windows PowerShell**：
+- **Windows（推荐，零宿主污染）**：
+  在项目根目录执行（或直接双击 [`start_server.bat`](start_server.bat) 一步完成初始化并启动服务）：
   ```powershell
-  .\.venv\Scripts\Activate.ps1
-  pip install -r backend/requirements.txt
+  .\start_server.bat --setup-only
   ```
+  脚本会自动完成以下工作（所有文件均限定在项目目录内，均已写入 `.gitignore`）：
+  1. 若缺失 `.tools\uv.exe`，从清华/阿里云/官方 PyPI 镜像下载便携版 `uv` 单文件；
+  2. 若缺失或 `.venv` 未绑定到项目内 `.python\`（如旧版指向宿主 Python），通过 `npmmirror` / `ghfast.top` / 官方源下载独立 **CPython 3.12** 到 `.python\`，并重建 `.venv\`（含 `pip` 与项目专属 `.venv\pip.ini` 国内镜像配置）；
+  3. 依据 `backend/requirements.txt` 的 SHA-256 与 `.python-version` 自动检测变更并安装/同步依赖（默认清华镜像，失败依次回退阿里云与官方 PyPI）；无变更且环境健康时直接秒级跳过。
+
 - **macOS / Linux**：
   ```bash
+  python3.12 -m venv .venv
   source .venv/bin/activate
   pip install -r backend/requirements.txt
   ```
 
+> [!WARNING]
+> **防止把依赖误装到宿主 Python**：未激活 `.venv` 时，请**不要**直接执行裸 `pip install` 或 `python`。
+> Windows 下后续手动装包或运行脚本，请始终显式指定项目内解释器：
+> ```powershell
+> .\.venv\Scripts\python.exe -m pip install <包名>
+> # 或使用项目内便携版 uv：
+> .\.tools\uv.exe pip install --python .\.venv\Scripts\python.exe <包名>
+> ```
+
 ### Step 2：入库培养方案 PDF、向量化并导入官方基线
 
-在 `backend/` 目录下运行：
+在 `backend/` 目录下运行（Windows 未激活 `.venv` 时将下方 `python` 替换为 `..\.venv\Scripts\python.exe`）：
 
 ```bash
 cd backend
@@ -213,9 +222,11 @@ npm install
 打开**两个终端**（确保终端 1 已激活 `.venv`）：
 
 - **终端 1（后端 FastAPI，支持代码热重载）**：
-  ```bash
+  ```powershell
   cd backend
-  python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+  # Windows 显式指定项目内解释器（无需激活 .venv，避免误用宿主 Python）
+  ..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+  # macOS / Linux（已激活 .venv）可使用：python -m uvicorn ...
   ```
 - **终端 2（前端 Vite Dev Server）**：
   ```bash
@@ -233,10 +244,13 @@ npm install
    npm run build
    ```
 2. 启动后端服务（二选一）：
-   - **Windows 快捷方式**：直接双击根目录 [`start_server.bat`](start_server.bat)
+   - **Windows 快捷方式（推荐）**：直接双击根目录 [`start_server.bat`](start_server.bat)（首次运行自动在项目内完成 `uv` + Python 3.12 + `.venv` + 依赖初始化；后续启动检测 `requirements.txt` 变更，无变更时直接用 `".venv\Scripts\python.exe"` 秒启，不会触发 Microsoft Store `python` 占位报错）
    - **跨平台命令行**：
-     ```bash
+     ```powershell
      cd backend
+     # Windows
+     ..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+     # macOS / Linux（已激活 .venv）
      python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
      ```
 
@@ -273,7 +287,7 @@ npm install
 
 ## 八、后端 CLI 命令速查
 
-以下命令均在 `backend/` 目录下执行：
+以下命令均在 `backend/` 目录下执行（Windows 未激活 `.venv` 时，请将 `python` 替换为 `..\.venv\Scripts\python.exe`）：
 
 ```bash
 # 批量发现 docs/ 下学院 PDF，自动拆分、解析并向量化（加 --no-embed 可仅解析不联网）
@@ -358,8 +372,9 @@ python -m app.cli ask "软件工程2024级毕业设计多少学分？" --major �
 CurriculumRag/
 ├── .env.example                    # 环境变量模板（严禁填入真实密钥）
 ├── .gitignore
+├── .python-version                 # 锁定项目 Python 版本（3.12）
 ├── README.md
-├── start_server.bat                # Windows 一键启动脚本（单服务托管模式）
+├── start_server.bat                # Windows 一键初始化与启动脚本（自动隔离 Python 3.12 + 单服务托管）
 ├── baselines/
 │   ├── official_baselines.yaml     # 6 专业 × 2 版本 = 78 条官方确认学分基线
 │   └── sample_se_2024.yaml         # 样例草稿基线
@@ -408,19 +423,20 @@ CurriculumRag/
 
 提交 PR 前请确认后端单测与前端构建均通过：
 
-```bash
+```powershell
 # 后端离线单元测试（不调用外部付费 API，共 42 条用例）
 cd backend
-python -m pytest -v
+..\.venv\Scripts\python.exe -m pytest -v
 
 # 前端 TypeScript 类型检查与生产构建
 cd frontend
 npm run build
 
-# M3 评测流水线（需配置有效 API Key；支持 --resume 断点续跑）
-python eval/scripts/validate_testset.py --import-db
-python eval/scripts/run_eval.py --mode smoke --judge --concurrency 4 --save-db
-python eval/scripts/run_eval.py --mode all --judge --concurrency 4 --save-db --resume
+# M3 评测流水线（回到项目根目录执行，需配置有效 API Key；支持 --resume 断点续跑）
+cd ..
+.\.venv\Scripts\python.exe eval/scripts/validate_testset.py --import-db
+.\.venv\Scripts\python.exe eval/scripts/run_eval.py --mode smoke --judge --concurrency 4 --save-db
+.\.venv\Scripts\python.exe eval/scripts/run_eval.py --mode all --judge --concurrency 4 --save-db --resume
 ```
 
 ### M3 实测主实验摘要（`corpus_hash = 9638c271cc2b4713`，120 题）
@@ -461,6 +477,8 @@ python eval/scripts/run_eval.py --mode all --judge --concurrency 4 --save-db --r
 
 | 现象 | 原因 | 解决方法 |
 |---|---|---|
+| 启动报 `Python was not found; run without arguments to install from the Microsoft Store` | 宿主机未安装全局 Python 或旧脚本直接调用了系统 `python` | 使用最新版 [`start_server.bat`](start_server.bat) 启动，脚本会自动在项目内准备 `.python/`（Python 3.12）并显式调用 `.venv\Scripts\python.exe` |
+| `pip install` 把包装到了宿主 Python，项目 `.venv` 仍报缺包 | 终端未激活 `.venv`，直接执行了系统 `PATH` 中的 `pip` | 改用 `.\.venv\Scripts\python.exe -m pip install <包名>` 或 `.\.tools\uv.exe pip install --python .\.venv\Scripts\python.exe <包名>`；若修改了 `backend/requirements.txt`，直接重启 `start_server.bat` 会自动检测并同步 |
 | 打开 `http://127.0.0.1:8000` 显示 404 或无页面 | 未构建 `frontend/dist/` | 在 `frontend/` 下运行 `npm run build`（开发态建议直接访问 `http://127.0.0.1:5173`） |
 | 问答返回无可用方案或检索结果为空 | 新克隆环境未初始化 SQLite 与向量库 | 按[第五章](#五首次拉取后的初始化流程必做)执行 `ingest-plans`、`import-baselines`、`stats` |
 | `/admin/*` 接口报 `401` 或 `403 FORBIDDEN` | 未登录、JWT 过期/已吊销，或使用普通用户账号访问管理接口 | 重新访问 `/login` 登录 `admin` / `super_admin` 账号；如需注册新管理员，使用主管理员密钥或由主管理员在 `/admin/users` 查看/重置密钥 |
