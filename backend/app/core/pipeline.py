@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy.orm import Session as DBSession
@@ -111,7 +112,7 @@ class ChatPipeline:
         fixed_store = ov.get("fixed_index_store") if chunking_strategy == "fixed_length" else None
         version_filter_enabled = bool(ov.get("version_filter_enabled", True))
         verifier_enabled = bool(ov.get("verifier_enabled", True))
-        rewrite_enabled = bool(ov.get("rewrite_enabled", True))
+        rewrite_enabled = bool(ov.get("rewrite_enabled", True)) and not req.options.include_evidence_only
         expand_parent = chunking_strategy != "fixed_length"
         allow_text_entity_match = chunking_strategy == "fixed_length"
         first_token_ms: int | None = None
@@ -521,7 +522,8 @@ class ChatPipeline:
 
         # Evidence-only option or LLM streaming generation
         if req.options.include_evidence_only:
-            cards, _ = self.citation_builder.build_citations(final_candidates, "[1]")
+            refs = "".join(f"[{i}]" for i in range(1, len(final_candidates) + 1))
+            cards, _ = self.citation_builder.build_citations(final_candidates, refs)
             latency = int((time.perf_counter() - t0) * 1000)
             msg = self.sessions.append_message(
                 db,
@@ -810,6 +812,7 @@ class ChatPipeline:
 
         all_cards: list[dict[str, Any]] = []
         parts_text: list[str] = []
+        checks: list[dict[str, Any]] = []
         available = {
             v["grade"]
             for v in self.versions.available_versions(
@@ -819,6 +822,7 @@ class ChatPipeline:
 
         for g in version_ref.compare_grades:
             if g not in available:
+                checks.append({"grade": g, "action": "refuse", "code": "R_VERSION_MISSING"})
                 part = f"【{g}版】该版本培养方案尚未入库。\n"
                 parts_text.append(part)
                 if first_token_ms is None:
@@ -830,17 +834,24 @@ class ChatPipeline:
                 intent.rewritten, g, major=version_ref.major
             )
             codes_g = [e.course_code for e in ents_g if e.course_code]
-            ret = await self.retriever.retrieve(
-                db,
-                intent.rewritten,
-                major=version_ref.major,
-                grade=g,
-                include_unanswerable=True,
-                retrieval_mode=retrieval_mode,
-                top_k=req.options.top_k,
-                entity_codes=codes_g,
-                index_manager_override=fixed_store,
-            )
+            try:
+                ret = await self.retriever.retrieve(
+                    db,
+                    intent.rewritten,
+                    major=version_ref.major,
+                    grade=g,
+                    include_unanswerable=True,
+                    retrieval_mode=retrieval_mode,
+                    top_k=req.options.top_k,
+                    entity_codes=codes_g,
+                    index_manager_override=fixed_store,
+                )
+            except RetrieveUnavailableError:
+                checks.append({"grade": g, "action": "refuse", "code": R_RETRIEVE_UNAVAILABLE})
+                part = f"【{g}版】检索服务暂不可用，请稍后重试。\n"
+                parts_text.append(part)
+                yield _sse("delta", {"text": part})
+                continue
             all_pre.extend(_ct(c) for c in ret.candidates)
             if use_rerank:
                 rr = await self.reranker.rerank(
@@ -853,6 +864,18 @@ class ChatPipeline:
             else:
                 cands_g = ret.candidates[:4]
             all_fin.extend(_ct(c) for c in cands_g)
+            scoped_version = replace(version_ref, grade=g, is_compare=False)
+            gate = self.gatekeeper.gate1b(
+                cands_g, replace(intent, grade=g, entities=ents_g), scoped_version,
+                used_rerank=use_rerank and rr.used_rerank,
+                allow_text_entity_match=not expand_parent,
+            )
+            if not gate.allowed:
+                checks.append({"grade": g, "action": "refuse", "code": gate.refusal_code})
+                part = f"【{g}版培养方案】\n{gate.message}\n\n"
+                parts_text.append(part)
+                yield _sse("delta", {"text": part})
+                continue
             ctx = self.context_builder.build(db, cands_g, expand_parent=expand_parent)
             all_ctx_texts.append(ctx.prompt_text[:2500])
             header = f"【{g}版培养方案】\n"
@@ -860,6 +883,15 @@ class ChatPipeline:
             if first_token_ms is None:
                 first_token_ms = int((time.perf_counter() - t0) * 1000)
             yield _sse("delta", {"text": header})
+            if req.options.include_evidence_only:
+                refs = "".join(f"[{i}]" for i in range(1, len(cands_g) + 1))
+                cards, _ = self.citation_builder.build_citations(cands_g, refs)
+                all_cards.extend({**card, "version_group": g} for card in cards)
+                checks.append({"grade": g, "action": "pass", "evidence_only": True})
+                part = "已返回该版本原文片段。\n\n"
+                parts_text.append(part)
+                yield _sse("delta", {"text": part})
+                continue
             topic_q = re.sub(
                 r"^(?:请)?(?:对比|比较)[^，,《]*?(?:培养方案|版本|版)[，,、\s]*",
                 "",
@@ -883,14 +915,42 @@ class ChatPipeline:
                 )
                 ans = resp.content.strip()
             except ProviderError:
+                ans = ""
+            cards, pairs = self.citation_builder.build_citations(cands_g, ans, max_citations=4)
+            if not ans:
                 ans = "生成失败，请查阅对应版本引用卡片。"
+                checks.append({"grade": g, "action": "refuse", "code": R_GENERATE_FAILED})
+            elif ov.get("verifier_enabled", True):
+                result = await self.verifier.verify(
+                    db, ans, pairs, major=version_ref.major, grade=g,
+                    normalizer=normalizer, context_candidates=cands_g,
+                )
+                checks.append({"grade": g, **result.to_dict()})
+                verdict = self.gatekeeper.gate2(result, cards, scoped_version)
+                if not verdict.allowed:
+                    ans = verdict.message or "证据不足，请核对原文。"
+                elif verdict.action == "degrade":
+                    ans = f"{verdict.message}\n{ans}"
+            else:
+                checks.append({"grade": g, "action": "pass"})
             parts_text.append(ans + "\n\n")
             yield _sse("delta", {"text": ans + "\n\n"})
-            cards, _ = self.citation_builder.build_citations(cands_g, ans, max_citations=2)
             for c in cards:
                 c["version_group"] = g
                 all_cards.append(c)
 
+        actions = {check["action"] for check in checks}
+        action = "pass" if actions == {"pass"} else "refuse" if actions == {"refuse"} else "degrade"
+        status = {"pass": "answered", "degrade": "degraded", "refuse": "refused"}[action]
+        verify_payload = {
+            "action": action,
+            "versions": checks,
+            "assertions": [
+                {**item, "grade": check["grade"]}
+                for check in checks for item in check.get("assertions", [])
+            ],
+            "weak_ratio": max(check.get("weak_ratio", 0.0) for check in checks),
+        }
         full_text = "".join(parts_text).strip()
         latency = int((time.perf_counter() - t0) * 1000)
         msg = self.sessions.append_message(
@@ -901,10 +961,11 @@ class ChatPipeline:
             rewritten_query=intent.rewritten,
             intent=intent.intent,
             citations=all_cards,
-            status="answered",
+            verify=verify_payload,
+            status=status,
             latency_ms=latency,
         )
-        yield _sse("verify", {"action": "pass", "assertions": [], "weak_ratio": 0.0})
+        yield _sse("verify", verify_payload)
         if eval_overrides is not None:
             yield _sse(
                 "eval_trace",
@@ -921,7 +982,7 @@ class ChatPipeline:
             "done",
             {
                 "message_id": msg.id,
-                "status": "answered",
+                "status": status,
                 "latency_ms": latency,
                 "first_token_ms": first_token_ms,
             },

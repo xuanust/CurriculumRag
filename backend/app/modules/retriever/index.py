@@ -117,12 +117,8 @@ def compute_corpus_hash(db: Session, major: str | None = None) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def tokenize_for_bm25(text: str, custom_terms: set[str] | None = None) -> list[str]:
-    """Tokenize text using jieba cut_for_search while preserving course codes and terms."""
-    if custom_terms:
-        for term in custom_terms:
-            if len(term) >= 2:
-                jieba.add_word(term, freq=50000)
+def tokenize_for_bm25(text: str) -> list[str]:
+    """Partition vocabulary is registered once in _load_custom_terms."""
     tokens: list[str] = []
     for tok in jieba.cut_for_search(text):
         t = tok.strip()
@@ -216,14 +212,14 @@ class IndexManager:
             if m.module_name:
                 terms.add(m.module_name)
         for t in terms:
-            if len(t) >= 2:
+            if len(t) >= 2 and jieba.dt.FREQ.get(t) != 50000:
                 jieba.add_word(t, freq=50000)
         self._custom_terms_cache[key] = terms
         return terms
 
     def _pkl_path(self, major: str, grade: int | None, include_unanswerable: bool, fp: str) -> Path:
         major_h = hashlib.md5(major.encode("utf-8")).hexdigest()[:6]
-        fp_h = hashlib.md5(fp.encode("utf-8")).hexdigest()[:10]
+        fp_h = hashlib.md5(f"v2:{fp}".encode("utf-8")).hexdigest()[:10]
         g_tag = str(grade) if grade is not None else "ALL"
         return self.settings.data_path / f"bm25_{major_h}_{g_tag}_{int(include_unanswerable)}_{fp_h}.pkl"
 
@@ -299,20 +295,22 @@ class IndexManager:
             )
             chunks_meta.append(meta)
             id_to_pos[ch.id] = pos
-            if ch.embedding is not None and ch.embed_status == "done":
+            if ch.embedding and ch.embed_status == "done" and len(ch.embedding) % 4 == 0:
                 vec = np.frombuffer(ch.embedding, dtype=np.float32)
-                if vec.size > 0:
+                if np.isfinite(vec).all():
                     dense_pos.append(pos)
                     dense_vecs.append(vec)
 
         matrix: np.ndarray | None = None
         if dense_vecs:
-            dim = dense_vecs[0].shape[0]
-            compatible = [v for v in dense_vecs if v.shape[0] == dim]
-            if len(compatible) == len(dense_vecs):
-                matrix = np.vstack(dense_vecs).astype(np.float32, copy=False)
+            sizes = {v.size for v in dense_vecs}
+            dim = next(iter(sizes)) if len(sizes) == 1 else self.settings.embed_dim
+            compatible = [(pos, v) for pos, v in zip(dense_pos, dense_vecs) if v.size == dim]
+            dense_pos = [pos for pos, _ in compatible]
+            if compatible:
+                matrix = np.vstack([v for _, v in compatible])
 
-        terms = self._load_custom_terms(db, major, grade)
+        self._load_custom_terms(db, major, grade)
         pkl_file = self._pkl_path(major, grade, include_unanswerable, fp)
         bm25: BM25Okapi | None = None
         tokenized_corpus: list[list[str]] = []
@@ -332,7 +330,7 @@ class IndexManager:
 
             if not loaded_from_disk:
                 tokenized_corpus = [
-                    tokenize_for_bm25(m.text, terms) or ["_empty_"]
+                    tokenize_for_bm25(m.text) or ["_empty_"]
                     for m in chunks_meta
                 ]
                 bm25 = BM25Okapi(tokenized_corpus)
@@ -369,7 +367,7 @@ class IndexManager:
         if part.matrix is None or len(part.dense_pos) == 0:
             return []
         q = np.asarray(query_vec, dtype=np.float32)
-        if q.shape[0] != part.matrix.shape[1]:
+        if q.shape != (part.matrix.shape[1],) or not np.isfinite(q).all():
             return []
         scores = part.matrix @ q
         k = min(top_k, len(scores))
@@ -385,8 +383,7 @@ class IndexManager:
         """BM25 search returning RAW unnormalized scores (never divided by max)."""
         if part.bm25 is None or not part.chunks:
             return []
-        terms = self._load_custom_terms(db, part.major, part.grade)
-        q_tokens = tokenize_for_bm25(query, terms)
+        q_tokens = tokenize_for_bm25(query)
         if not q_tokens:
             return []
         raw_scores = np.asarray(part.bm25.get_scores(q_tokens), dtype=np.float64)
@@ -427,8 +424,9 @@ _INDEX_MANAGER: IndexManager | None = None
 
 def get_index_manager() -> IndexManager:
     global _INDEX_MANAGER
-    if _INDEX_MANAGER is None:
-        _INDEX_MANAGER = IndexManager()
+    settings = get_settings()
+    if _INDEX_MANAGER is None or _INDEX_MANAGER.settings is not settings:
+        _INDEX_MANAGER = IndexManager(settings)
     return _INDEX_MANAGER
 
 
@@ -626,9 +624,9 @@ class FixedLengthIndexStore:
             if len(compatible) == len(dense_vecs):
                 matrix = np.vstack(dense_vecs).astype(np.float32, copy=False)
 
-        terms = self._delegate._load_custom_terms(db, major, grade)
+        self._delegate._load_custom_terms(db, major, grade)
         tokenized = [
-            tokenize_for_bm25(m.text, terms) or ["_empty_"] for m in subset_meta
+            tokenize_for_bm25(m.text) or ["_empty_"] for m in subset_meta
         ]
         bm25 = BM25Okapi(tokenized) if subset_meta else None
 

@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as FormUpload
 from fastapi.responses import FileResponse
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import ServiceRegistry, get_registry
@@ -40,12 +42,16 @@ public_docs_router = APIRouter(prefix="/api", tags=["documents"])
 admin_router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
-def _doc_summary(db: Session, d: Document) -> DocumentSummary:
-    unresolved = (
-        db.query(ParseIssue)
-        .filter(ParseIssue.document_id == d.id, ParseIssue.resolved == 0)
-        .count()
+def _unresolved_count():
+    return (
+        select(func.count(ParseIssue.id))
+        .where(ParseIssue.document_id == Document.id, ParseIssue.resolved == 0)
+        .correlate(Document)
+        .scalar_subquery()
     )
+
+
+def _doc_summary(d: Document, unresolved: int) -> DocumentSummary:
     return DocumentSummary(
         id=d.id,
         doc_code=d.doc_code,
@@ -86,8 +92,8 @@ def list_public_documents(
         q = q.filter(Document.grade == grade)
     if status:
         q = q.filter(Document.parse_status == status)
-    docs = q.order_by(Document.grade.asc(), Document.id.asc()).all()
-    return [_doc_summary(db, d) for d in docs]
+    docs = q.add_columns(_unresolved_count()).order_by(Document.grade.asc(), Document.id.asc()).all()
+    return [_doc_summary(d, count) for d, count in docs]
 
 
 def _resolve_doc_file(file_path: str) -> Path | None:
@@ -222,8 +228,8 @@ def list_admin_documents(
         q = q.filter(Document.major == major)
     if grade is not None:
         q = q.filter(Document.grade == grade)
-    docs = q.order_by(Document.id.desc()).all()
-    return [_doc_summary(db, d) for d in docs]
+    docs = q.add_columns(_unresolved_count()).order_by(Document.id.desc()).all()
+    return [_doc_summary(d, count) for d, count in docs]
 
 
 @admin_router.post("/documents", response_model=DocumentUploadResponse, dependencies=[Depends(require_admin_write)])
@@ -244,8 +250,9 @@ async def upload_document(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> DocumentUploadResponse:
-    content = await file.read()
-    res = reg.admin.upload_document(
+    content = await file.read(get_settings().max_file_mb * 1024 * 1024 + 1)
+    res = await run_in_threadpool(
+        reg.admin.upload_document,
         db,
         filename=file.filename or "upload.pdf",
         content=content,
@@ -595,21 +602,27 @@ def delete_baseline(
 
 @admin_router.post("/baselines/import", dependencies=[Depends(require_admin_write)])
 async def import_baselines(
-    file: UploadFile | None = File(default=None),
-    body: BaselineImportRequest | None = None,
+    request: Request,
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, int]:
-    items: list[BaselineInput] = []
-    if file is not None:
-        raw = (await file.read()).decode("utf-8")
-        parsed = yaml.safe_load(raw)
-        raw_list = parsed.get("items", parsed) if isinstance(parsed, dict) else parsed
-        if not isinstance(raw_list, list):
-            raise AppError("INVALID_BASELINE_IMPORT", "基线导入文件格式错误", status_code=422)
-        items = [BaselineInput(**entry) for entry in raw_list]
-    elif body is not None:
-        items = body.items
-    else:
-        raise AppError("EMPTY_BASELINE_IMPORT", "请提供 YAML/JSON 文件或 items 列表", status_code=422)
-    return reg.admin.import_baselines(db, items)
+    try:
+        if "multipart/form-data" in request.headers.get("content-type", "").lower():
+            async with request.form(max_files=1) as form:
+                file = form.get("file")
+                if not isinstance(file, FormUpload):
+                    raise AppError("EMPTY_BASELINE_IMPORT", "请上传基线文件", 422)
+                raw = await file.read(1024 * 1024 + 1)
+                if len(raw) > 1024 * 1024:
+                    raise AppError("FILE_TOO_LARGE", "基线文件不能超过 1 MB", 413)
+                parsed = await run_in_threadpool(yaml.safe_load, raw.decode("utf-8-sig"))
+        else:
+            parsed = await request.json()
+        if isinstance(parsed, list):
+            parsed = {"items": parsed}
+        items = BaselineImportRequest.model_validate(parsed).items
+    except (ValueError, yaml.YAMLError, RecursionError) as exc:
+        raise AppError("INVALID_BASELINE_IMPORT", "基线格式或字段错误", 422) from exc
+    if not items:
+        raise AppError("EMPTY_BASELINE_IMPORT", "请提供至少一条基线", 422)
+    return await run_in_threadpool(reg.admin.import_baselines, db, items)

@@ -97,7 +97,7 @@ class BaselineInput(BaseModel):
     grade: int
     module_code: str = Field(..., min_length=1)
     module_name: str = Field(..., min_length=1)
-    required_credit: float = Field(..., gt=0)
+    required_credit: float = Field(..., gt=0, allow_inf_nan=False)
     source_doc_code: str = Field(..., min_length=1)
     source_page: int | None = None
     source_row_no: int | None = None

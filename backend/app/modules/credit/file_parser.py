@@ -4,6 +4,9 @@ from __future__ import annotations
 import csv
 import io
 import re
+import zipfile
+from collections.abc import Iterable, Sequence
+from contextlib import closing
 from pathlib import Path
 
 from app.core.errors import AppError
@@ -86,8 +89,10 @@ def _rows_from_grid(grid: list[list[str]]) -> list[PasteTranscriptRow]:
     for raw in grid[1:]:
         cname = cell(raw, "course_name")
         cred = _to_float(cell(raw, "credit"))
-        if not cname or cred is None:
+        if not cname and cred is None:
             continue
+        if not cname or cred is None:
+            raise AppError("INVALID_TRANSCRIPT_ROW", "成绩单中有课程名称或学分缺失，请检查后重试", 422)
         seq_s = cell(raw, "seq")
         score_raw = cell(raw, "score_raw")
         out.append(
@@ -108,6 +113,8 @@ def _rows_from_grid(grid: list[list[str]]) -> list[PasteTranscriptRow]:
                 course_nature=cell(raw, "course_nature"),
             )
         )
+    if not out:
+        raise AppError("EMPTY_TRANSCRIPT_FILE", "成绩单中没有有效课程", 422)
     return out
 
 
@@ -136,19 +143,38 @@ def parse_transcript_file(filename: str, content: bytes) -> list[PasteTranscript
                 message="无法解码 CSV 文件编码（请使用 UTF-8 或 GBK）",
                 status_code=422,
             )
-        reader = csv.reader(io.StringIO(text))
-        grid = [[c.strip() for c in row] for row in reader if any(c.strip() for c in row)]
-        return _rows_from_grid(grid)
+        try:
+            reader = csv.reader(io.StringIO(text), strict=True)
+            return _rows_from_grid(_bounded_grid(reader))
+        except csv.Error as exc:
+            raise AppError("INVALID_CSV", "CSV 格式错误", 422) from exc
 
-    # .xlsx via openpyxl
     import openpyxl
 
-    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    ws = wb.active
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > 32 * 1024 * 1024:
+                raise AppError("FILE_TOO_LARGE", "工作簿解压后超过 32 MB", 413)
+        with closing(openpyxl.load_workbook(
+            io.BytesIO(content), read_only=True, data_only=True, keep_links=False
+        )) as wb:
+            ws = wb.active
+            if (ws.max_column or 0) > 128 or (ws.max_row or 0) > 10001:
+                raise AppError("FILE_TOO_LARGE", "成绩单最多支持 10000 门课程和 128 列", 413)
+            grid = _bounded_grid(ws.iter_rows(values_only=True))
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError("INVALID_XLSX", "无法读取 Excel 工作簿，请检查文件格式", 422) from exc
+    return _rows_from_grid(grid)
+
+
+def _bounded_grid(rows: Iterable[Sequence[object]]) -> list[list[str]]:
     grid: list[list[str]] = []
-    for row in ws.iter_rows(values_only=True):
+    for i, row in enumerate(rows):
+        if i >= 10001 or len(row) > 128:
+            raise AppError("FILE_TOO_LARGE", "成绩单最多支持 10000 门课程和 128 列", 413)
         vals = [str(v).strip() if v is not None else "" for v in row]
         if any(vals):
             grid.append(vals)
-    wb.close()
-    return _rows_from_grid(grid)
+    return grid
