@@ -1,5 +1,13 @@
+<!--
+  管理后台 - 毕业要求学分基线建档视图
+  路由：`/admin/baselines`（需 admin / super_admin 角色）
+  职责：管理各专业/版本课程模块的最低要求学分基线（required_credit），强制要求填写原文依据（evidence_text），支持筛选、新增/编辑、draft 一键转为 confirmed、删除以及 YAML/JSON 批量导入。
+  关联接口：`GET/PUT /api/admin/baselines`、`DELETE /api/admin/baselines/{id}`、`POST /api/admin/baselines/import`。
+  上下游依赖：依赖 `api/http.ts` 与 `types/api.ts`。
+-->
 <template>
   <div class="page-container">
+    <!-- 合规红线提醒：严禁由选课池小计行推导要求学分 -->
     <el-alert
       type="warning"
       show-icon
@@ -9,6 +17,7 @@
     />
 
     <el-card shadow="never">
+      <!-- 筛选与批量导入/新增工具栏 -->
       <template #header>
         <div class="toolbar">
           <div class="toolbar-left">
@@ -83,7 +92,7 @@
       </el-table>
     </el-card>
 
-    <!-- Create / Edit Baseline Dialog -->
+    <!-- 新增 / 编辑学分基线弹窗 -->
     <el-dialog v-model="editVisible" :title="isEdit ? '编辑学分基线' : '新增学分基线'" width="580px">
       <el-form label-width="110px" size="small">
         <el-form-item label="专业" required>
@@ -132,7 +141,7 @@
       </template>
     </el-dialog>
 
-    <!-- Batch Import Dialog -->
+    <!-- YAML / JSON 基线配置文件批量导入弹窗 -->
     <el-dialog v-model="importVisible" title="批量导入基线 (YAML / JSON)" width="460px">
       <p style="font-size: 13px; color: #475569; margin-top: 0">
         支持导入仓库中如 <code>baselines/sample_se_2024.yaml</code> 的基线配置文件。
@@ -152,6 +161,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError, apiFetch } from '@/api/http'
 import type { BaselineInput, BaselineItem } from '@/types/api'
 
+// 列表状态、筛选条件、编辑弹窗与批量导入状态
 const loading = ref(false)
 const saving = ref(false)
 const importing = ref(false)
@@ -179,6 +189,7 @@ const form = reactive<BaselineInput>({
   note: null,
 })
 
+/** 按专业与版本年份筛选拉取学分基线列表 */
 async function loadBaselines() {
   loading.value = true
   try {
@@ -198,6 +209,7 @@ async function loadBaselines() {
 
 onMounted(loadBaselines)
 
+/** 打开新增基线弹窗并重置为默认值 */
 function openCreate() {
   isEdit.value = false
   Object.assign(form, {
@@ -217,6 +229,7 @@ function openCreate() {
   editVisible.value = true
 }
 
+/** 打开编辑弹窗并回填选中行基线数据 */
 function openEdit(row: BaselineItem) {
   isEdit.value = true
   Object.assign(form, {
@@ -236,6 +249,7 @@ function openEdit(row: BaselineItem) {
   editVisible.value = true
 }
 
+/** 校验必填字段与原文依据后新增或更新基线 */
 async function submitForm() {
   if (!form.module_code.trim() || !form.module_name.trim() || !form.evidence_text.trim()) {
     ElMessage.warning('模块编码、模块名称与原文依据均不能为空')
@@ -257,6 +271,7 @@ async function submitForm() {
   }
 }
 
+/** 将草稿态基线快速确认升级为 `confirmed` */
 async function confirmRow(row: BaselineItem) {
   try {
     await apiFetch<BaselineItem>('/api/admin/baselines', {
@@ -283,6 +298,7 @@ async function confirmRow(row: BaselineItem) {
   }
 }
 
+/** 二次确认后删除指定学分基线记录 */
 async function removeRow(row: BaselineItem) {
   try {
     await ElMessageBox.confirm(`确认删除基线 ${row.major} ${row.grade} ${row.module_name}？`, '删除确认', {
@@ -296,11 +312,13 @@ async function removeRow(row: BaselineItem) {
   }
 }
 
+/** 记录选中的 YAML/JSON 基线导入文件 */
 function onImportFile(ev: Event) {
   const input = ev.target as HTMLInputElement
   importFile.value = input.files?.[0] || null
 }
 
+/** 上传 YAML/JSON 配置文件执行批量导入 */
 async function submitImport() {
   if (!importFile.value) {
     ElMessage.warning('请选择 YAML 或 JSON 文件')
@@ -327,6 +345,7 @@ async function submitImport() {
 </script>
 
 <style scoped>
+/* 顶栏筛选与操作按钮组布局样式 */
 .toolbar {
   display: flex;
   justify-content: space-between;

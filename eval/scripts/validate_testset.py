@@ -1,4 +1,22 @@
-"""Q1-Q5 automated quality gate validator and DB importer for eval/testset/testset_v1.jsonl."""
+"""
+职责：对 eval/testset/testset_v1.jsonl 执行 Q1-Q5 自动化质检门禁与题量配额校验，
+      并可选将校验通过的用例按 case_uid upsert 导入数据库 eval_cases 表。
+
+输入：
+  - 测试集 JSONL 文件（默认 eval/testset/testset_v1.jsonl，可用 --path 指定）
+  - SQLite 数据库 curriculum.db（Chunk / Course / Document 表）
+
+输出：
+  - 控制台质检报告（任一规则不通过时打印错误列表并以退出码 1 结束）
+  - 指定 --import-db 时写入/更新 eval_cases 表
+
+命令行用法：
+  python eval/scripts/validate_testset.py [--path <jsonl>] [--import-db]
+
+上下游依赖：
+  - 上游：eval/scripts/build_testset.py（产出 testset_v1.jsonl）
+  - 下游：eval/scripts/run_eval.py（消费通过校验的冻结测试集）与 eval_cases 表
+"""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +38,7 @@ DEFAULT_TESTSET = REPO_ROOT / "eval" / "testset" / "testset_v1.jsonl"
 
 
 def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]:
-    """Validate testset_v1.jsonl against Q1-Q5 rules and return list of error strings (empty = pass)."""
+    """按配额与 Q1-Q5 规则校验 testset_v1.jsonl，返回错误信息列表（空列表表示全部通过）。"""
     errors: list[str] = []
     if not testset_path.is_file():
         return [f"Testset file not found: {testset_path}"]
@@ -31,7 +49,7 @@ def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]
         if line.strip()
     ]
 
-    # Quota check
+    # 题量配额与唯一性校验：全量 120 题（D=60/M=25/C=15/O=20），smoke_40 子集 40 题（15/10/5/10）
     if len(cases) != 120:
         errors.append(f"Expected 120 cases, got {len(cases)}")
     by_type = Counter(c.get("question_type") for c in cases)
@@ -64,14 +82,14 @@ def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]
             qtype = c.get("question_type")
             gold_ids = c.get("gold_chunk_ids") or []
 
-            # Q5: major & grade (or compare_grades) present
+            # Q5 质检：每题必须明确 major 以及 grade 或 compare_grades
             if not c.get("major"):
                 errors.append(f"[Q5] {uid}: missing major")
             if c.get("grade") is None and not c.get("compare_grades"):
                 errors.append(f"[Q5] {uid}: missing grade / compare_grades")
 
             if qtype in ("direct", "multihop", "credit"):
-                # Q1: standard_answer & >=1 valid gold_chunk_id + gold_spans_json
+                # Q1 质检：应答题必须包含非空标准答案、至少 1 个 DB 可查的 gold_chunk_id 及 gold_spans_json
                 if not (c.get("standard_answer") or "").strip():
                     errors.append(f"[Q1] {uid}: empty standard_answer")
                 if not gold_ids:
@@ -89,7 +107,7 @@ def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]
                     else:
                         gold_texts.append(ch.text or "")
 
-                # Q2: 1..4 key_elements grounded in chunk text or expected_credit_truth
+                # Q2 质检：key_elements 数量须为 1..4，且每项须能回溯到 gold 切片文本或 expected_credit_truth
                 ke = c.get("key_elements") or []
                 if not (1 <= len(ke) <= 4):
                     errors.append(f"[Q2] {uid}: key_elements count must be 1..4, got {len(ke)}")
@@ -106,7 +124,7 @@ def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]
                             )
 
             elif qtype == "out_of_scope":
-                # Q4: forbidden_entity / missing_version / missing_major truly absent in DB
+                # Q4 质检：范围外题的虚构实体须在 chunks/courses 中不存在，缺失版本/专业须在 documents 中不存在
                 ent = c.get("forbidden_entity")
                 if ent:
                     if db.query(Chunk).filter(Chunk.text.contains(ent)).count() > 0:
@@ -122,7 +140,7 @@ def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]
                     if cnt > 0:
                         errors.append(f"[Q4] {uid}: document unexpectedly exists for {(c['major'], c['grade'])}")
 
-        # Q3: no single gold_chunk_id supports > 8 cases
+        # Q3 质检：单个 gold_chunk_id 被复用不得超过 8 次，避免评估集中于少数切片
         for gid, cnt in chunk_reuse.items():
             if cnt > 8:
                 errors.append(f"[Q3] gold_chunk_id {gid} reused {cnt} times (> 8)")
@@ -134,6 +152,7 @@ def validate_testset(testset_path: Path = DEFAULT_TESTSET, db=None) -> list[str]
 
 
 def import_to_db(testset_path: Path = DEFAULT_TESTSET) -> int:
+    """将校验通过的测试集按 case_uid upsert 写入 eval_cases 表，返回表中总记录数。"""
     cases = [
         json.loads(line)
         for line in testset_path.read_text(encoding="utf-8").splitlines()
@@ -188,6 +207,7 @@ def import_to_db(testset_path: Path = DEFAULT_TESTSET) -> int:
 
 
 def main() -> None:
+    """命令行入口：解析 --path 与 --import-db，先执行 Q1-Q5 门禁，通过后按需入库。"""
     parser = argparse.ArgumentParser(description="Validate Q1-Q5 rules on testset_v1.jsonl")
     parser.add_argument("--path", type=Path, default=DEFAULT_TESTSET)
     parser.add_argument("--import-db", action="store_true", help="Upsert validated cases into eval_cases")

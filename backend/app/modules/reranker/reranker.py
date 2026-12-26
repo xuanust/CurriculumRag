@@ -1,4 +1,18 @@
-"""Reranker module with auto-normalization preserving [0, 1] scores (§4.7)."""
+"""重排模块（含 `[0, 1]` 分数自适应归一化、异常回退与关键证据保底，§4.7）。
+
+职责：
+    调用 `RerankProvider` 对 RRF 候选池重新打分截断至 `top_n`；
+    对模型原始分数执行自适应归一化避免误拉高 `0.0` 分数，并在截断前执行关键课程行/学分汇总行保底，
+    当重排服务不可用或报错时自动平滑回退到 RRF 顺序。
+
+输入 / 输出：
+    - 输入：查询文本、RRF 候选列表、`top_n`、`enabled` 及可选 `required_course_codes`。
+    - 输出：`RerankResult`（含最终候选列表、`used_rerank` 标志及降级标记 `degraded`）。
+
+上下游调用关系：
+    - 上游依赖：`app.modules.retriever.retriever.Candidate`、`app.providers.rerank.RerankProvider`。
+    - 下游调用方：`app.core.pipeline`。
+"""
 from __future__ import annotations
 
 import math
@@ -19,6 +33,7 @@ _CREDIT_SUMMARY_QUERY_RE = re.compile(
 
 
 def _is_summary_candidate(c: Candidate) -> bool:
+    """判断候选是否为不含课程编码的“学分比例 / 基本信息及学分要求”汇总表行。"""
     return c.course_code is None and (
         "学分比例" in (c.path or "") or "基本信息及学分要求" in (c.path or "")
     )
@@ -30,7 +45,14 @@ def _retain_essential_candidates(
     query: str,
     required_course_codes: list[str] | None,
 ) -> list[Candidate]:
-    """Ensure required course codes and credit-summary table rows survive top_n truncation."""
+    """关键证据保底：防止 `top_n` 截断将必选课程行或学分汇总行挤出最终上下文。
+
+    两类保底策略（互斥执行）：
+    1. 问句存在已归一化的 `required_course_codes`：先保护已在 `top` 中出现的每个课程码首条记录，
+       再用全量候选中得分最高的缺失课程替换末尾未受保护的槽位。
+    2. 否则若问句属于学分要求/比例汇总类查询：按模块关键词（含「...」引号内模块名）命中数
+       排序汇总池，将最相关的最多 3 条置顶并截断保持总长度不变。
+    """
     if not top:
         return top
     out = list(top)
@@ -39,7 +61,7 @@ def _retain_essential_candidates(
     req_codes = [c for c in (required_course_codes or []) if c]
     if req_codes:
         req_set = set(req_codes)
-        # Mark already-present required courses as protected (keep first match per code)
+        # 先锁定已在 top 中的每个必选课程首条命中，防止后续替换误删已保底课程
         seen_codes: set[str] = set()
         for idx, cand in enumerate(out):
             if cand.course_code in req_set and cand.course_code not in seen_codes:
@@ -60,7 +82,7 @@ def _retain_essential_candidates(
                 reverse=True,
             )
             best = matches[0]
-            # Replace the last unprotected slot
+            # 从尾部向前寻找最后一个未受保护的槽位进行替换
             replace_idx = next(
                 (i for i in range(len(out) - 1, -1, -1) if i not in protected_indices),
                 None,
@@ -119,6 +141,7 @@ def _retain_essential_candidates(
 
 
 def _sigmoid(x: float) -> float:
+    """数值稳定版 Sigmoid（分正负分支防止指数溢出）。"""
     if x >= 0:
         return 1.0 / (1.0 + math.exp(-x))
     z = math.exp(x)
@@ -126,10 +149,10 @@ def _sigmoid(x: float) -> float:
 
 
 def normalize_rerank_scores(scores: list[float], mode: str = "auto") -> list[float]:
-    """Normalize rerank scores.
+    """归一化重排分数至可比较区间。
 
-    In 'auto' mode, scores already bounded in [0, 1] (such as DashScope gte-rerank-v2)
-    are kept unchanged so 0.0 is NOT inflated to sigmoid(0.0) = 0.5.
+    在 `auto` 模式下，若全部分数已落在 `[0, 1]`（例如 DashScope `gte-rerank-v2` 输出），
+    则原样保留，避免误套 sigmoid 把 `0.0` 拉高成 `0.5` 而破坏低分拒答门控。
     """
     if not scores:
         return []
@@ -142,13 +165,15 @@ def normalize_rerank_scores(scores: list[float], mode: str = "auto") -> list[flo
 
 @dataclass
 class RerankResult:
+    """重排阶段输出容器，标记是否真正使用了重排模型及降级标签。"""
+
     candidates: list[Candidate] = field(default_factory=list)
     used_rerank: bool = True
     degraded: list[str] = field(default_factory=list)
 
 
 class Reranker:
-    """Re-ranks RRF candidates using RerankProvider with fallback to RRF order."""
+    """调用 `RerankProvider` 重排 RRF 候选池，异常/未配置时回退至 RRF 原始顺序并执行关键证据保底。"""
 
     def __init__(
         self,
@@ -172,6 +197,7 @@ class Reranker:
             return RerankResult(candidates=[], used_rerank=False)
 
         pool = candidates[: self.settings.fused_top_k]
+        # 主动关闭重排时不计入 degraded；仅在启用但模型不可用/返回空/异常时记录 no_rerank
         if not enabled or not self.provider.available:
             retained = _retain_essential_candidates(
                 pool[:n], candidates, query, required_course_codes

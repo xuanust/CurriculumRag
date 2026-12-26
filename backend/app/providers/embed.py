@@ -1,4 +1,18 @@
-"""Embedding provider (Alibaba DashScope OpenAI-compatible & general /embeddings)."""
+"""文本向量化（Embedding）Provider（兼容阿里百炼 DashScope 及通用 `/embeddings` 接口）。
+
+职责：
+- 按批次与并发信号量调用云端 Embedding 接口，遇 429/5xx 或网络抖动自动退避重试；
+- 对返回向量做 float32 转换与 L2 归一化，供 SQLite BLOB 存储和余弦内积检索；
+- 提供 5 秒超时的轻量级连通性探针 `probe()`。
+
+输入/输出：
+- 输入：待向量化文本列表或单条查询文本；
+- 输出：L2 归一化后的 `np.ndarray`（`float32`）向量列表或探针状态字典。
+
+上下游调用关系：
+- 上游：`DocumentAdminService`（入库向量化）、`HybridRetriever`（查询向量化）、`DepsHealthCache`；
+- 下游：依赖 `httpx`、`numpy`、`app.core.config.Settings` 与 `app.providers.base`。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +29,7 @@ _RETRY_DELAYS = (1.0, 3.0)
 
 
 def l2_normalize(vec: list[float] | np.ndarray) -> np.ndarray:
-    """Convert to float32 and L2-normalize; zero vectors stay zero safely."""
+    """将向量转为 `float32` 并执行 L2 单位化；零向量保持为零以避免除零 NaN。"""
     arr = np.asarray(vec, dtype=np.float32)
     norm = float(np.linalg.norm(arr))
     if norm > 1e-12:
@@ -24,7 +38,7 @@ def l2_normalize(vec: list[float] | np.ndarray) -> np.ndarray:
 
 
 class EmbedProvider:
-    """Client for cloud embedding APIs (default DashScope text-embedding-v3, batch<=10)."""
+    """云端 Embedding API 客户端（默认 DashScope `text-embedding-v3`，单批上限 10 条）。"""
 
     def __init__(
         self,
@@ -56,6 +70,7 @@ class EmbedProvider:
         return f"{base}/embeddings"
 
     async def _embed_batch(self, batch_texts: list[str]) -> list[np.ndarray]:
+        """发送单批向量化请求（含信号量限流、429/5xx 退避重试与按 `index` 保序还原）。"""
         payload: dict[str, Any] = {
             "model": self.settings.embed_model,
             "input": batch_texts,
@@ -117,25 +132,27 @@ class EmbedProvider:
     async def embed(
         self, texts: list[str], *, batch: int | None = None
     ) -> list[np.ndarray]:
-        """Embed a list of texts in batches, returning L2-normalized float32 arrays."""
+        """分批向量化文本列表并返回 L2 归一化后的 `float32` 向量列表。"""
         if not self.available:
             raise ProviderUnavailableError("embedding", "EMBED_API_KEY / DASHSCOPE_API_KEY 未配置")
         if not texts:
             return []
+        # DashScope 兼容接口单批最多 10 条，其他 OpenAI 兼容服务放宽至 32 条
         bs = max(1, min(batch or self.settings.embed_batch_size, 10 if "dashscope" in self.settings.embed_base_url else 32))
         out: list[np.ndarray] = []
         for i in range(0, len(texts), bs):
+            # 空白串会被部分云端接口拒绝，替换为单空格占位以保持输出索引对齐
             chunk = [t if t.strip() else " " for t in texts[i : i + bs]]
             out.extend(await self._embed_batch(chunk))
         return out
 
     async def embed_query(self, text: str) -> np.ndarray:
-        """Embed a single query string."""
+        """向量化单条查询文本。"""
         vecs = await self.embed([text], batch=1)
         return vecs[0]
 
     async def probe(self) -> dict[str, Any]:
-        """Probe embedding API reachability with a tiny input (5s timeout)."""
+        """使用极短输入探测 Embedding 接口连通性、延迟与向量维度（5 秒超时）。"""
         if not self.available:
             return {
                 "reachable": False,

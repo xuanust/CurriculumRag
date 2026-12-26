@@ -1,6 +1,14 @@
+<!--
+  管理后台 - 文档与解析异常管理视图
+  路由：`/admin/documents`（需 admin / super_admin 角色）
+  职责：展示已登记培养方案与大纲文档列表及未解决解析异常，支持专业/年份筛选、上传新文档、异步触发文档解析并轮询进度，以及跳转至详情页在线修复异常。
+  关联接口：`GET/POST /api/admin/documents`、`POST /api/admin/documents/{id}/parse`、`GET /api/admin/parse-failures`。
+  上下游依赖：依赖 `api/http.ts`、`stores/admin.ts` 与 `types/api.ts`。
+-->
 <template>
   <div class="page-container">
     <el-card shadow="never">
+      <!-- 筛选工具条与上传入口 -->
       <template #header>
         <div class="toolbar">
           <div class="toolbar-left">
@@ -27,6 +35,7 @@
         </div>
       </template>
 
+      <!-- 当前异步解析任务实时进度横幅 -->
       <div v-if="activeTask" class="task-banner">
         <div class="task-head">
           <span>正在执行异步解析任务：<code>{{ activeTask.task_id }}</code></span>
@@ -35,6 +44,7 @@
         <el-progress :percentage="Math.round((activeTask.progress || 0) * 100)" />
       </div>
 
+      <!-- 已登记文档列表 / 未解决解析异常双页签 -->
       <el-tabs v-model="activeTab">
         <el-tab-pane :label="`已登记文档 (${filteredDocs.length})`" name="docs">
           <el-table v-loading="loading" :data="filteredDocs" border stripe size="small">
@@ -130,7 +140,7 @@
       </el-tabs>
     </el-card>
 
-    <!-- Upload Document Dialog -->
+    <!-- 上传培养方案或课程大纲弹窗 -->
     <el-dialog v-model="uploadVisible" title="上传培养方案或课程大纲" width="520px">
       <el-form label-width="110px" size="small">
         <el-form-item label="选择文件" required>
@@ -183,6 +193,7 @@ import type {
 const router = useRouter()
 const adminStore = useAdminStore()
 
+// 列表加载状态、当前页签、文档与异常数据、筛选条件及异步解析任务状态
 const loading = ref(false)
 const activeTab = ref<'docs' | 'issues'>('docs')
 const docs = ref<DocumentSummary[]>([])
@@ -191,6 +202,7 @@ const filterMajor = ref('')
 const filterGrade = ref('')
 const activeTask = ref<TaskStatusResponse | null>(null)
 
+// 上传弹窗表单与待上传文件引用
 const uploadVisible = ref(false)
 const uploading = ref(false)
 const selectedFile = ref<File | null>(null)
@@ -203,6 +215,7 @@ const uploadForm = reactive({
   title: '',
 })
 
+// 前端即时按专业关键字与版本年份过滤文档表格
 const filteredDocs = computed(() => {
   return docs.value.filter((d) => {
     if (filterMajor.value.trim() && !d.major.includes(filterMajor.value.trim())) return false
@@ -211,6 +224,7 @@ const filteredDocs = computed(() => {
   })
 })
 
+/** 并发拉取文档列表与未解决的解析异常记录 */
 async function loadAll() {
   loading.value = true
   try {
@@ -231,11 +245,13 @@ async function loadAll() {
 
 onMounted(loadAll)
 
+/** 记录文件选择器选中的 `.pdf` / `.docx` 文件 */
 function onFileInput(ev: Event) {
   const target = ev.target as HTMLInputElement
   selectedFile.value = target.files?.[0] || null
 }
 
+/** 构造 FormData 并上传登记新文档，成功后刷新列表 */
 async function submitUpload() {
   if (!selectedFile.value) {
     ElMessage.warning('请先选择 .pdf 或 .docx 文件')
@@ -267,6 +283,7 @@ async function submitUpload() {
   }
 }
 
+/** 触发后端异步解析任务并通过 `adminStore.pollTask` 轮询直至完成（处理 409 串行锁提示） */
 async function triggerParse(doc: DocumentSummary) {
   try {
     const res = await apiFetch<{ task_id: string; status: string }>(
@@ -295,6 +312,7 @@ async function triggerParse(doc: DocumentSummary) {
   }
 }
 
+/** 跳转至对应文档详情页并携带异常块 ID 与页码用于自动定位修复 */
 function jumpToFix(iss: ParseIssueItem) {
   if (!iss.document_id) return
   const query: Record<string, string> = {}
@@ -305,6 +323,7 @@ function jumpToFix(iss: ParseIssueItem) {
 </script>
 
 <style scoped>
+/* 顶栏筛选布局与异步解析任务进度条样式 */
 .toolbar {
   display: flex;
   justify-content: space-between;

@@ -1,4 +1,18 @@
-"""Parent-child chunker implementing v1.2 §3.4 & §4.3 row-structured templates."""
+"""父子结构化切片器（实现 v1.2 §3.4 与 §4.3 的表格行级模板切片）。
+
+职责：
+    将解析器产出的逻辑父块 `BlockDraft` 切分为适合混合检索的子块 `ChunkDraft`：
+    表格按“表头 + 逐行键值对 + 表注”拆解并注入路径/模块/小计语境标签；正文按句末标点与条款边界切分；
+    同时保留固定长度基线切片（`fixed_length`）供消融评测使用。
+
+输入 / 输出：
+    - 输入：`BlockDraft` 列表、`major`/`grade`/`doc_code` 及切片策略名。
+    - 输出：带溯源信息（页码/表号/行号/课程码/小计标记）与 SHA-256 哈希的 `ChunkDraft` 列表。
+
+上下游调用关系：
+    - 上游依赖：`app.core.config.get_settings`、`app.modules.parser.parser.BlockDraft`。
+    - 下游调用方：`app.modules.admin.service`、`app.modules.retriever.index`；`estimate_tokens` 被 `app.modules.generator.context_builder` 复用。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -17,6 +31,8 @@ _COURSE_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 
 @dataclass
 class ChunkDraft:
+    """子检索块草稿，携带所属父块索引、溯源字段与内容哈希。"""
+
     block_order_index: int
     chunk_type: str  # clause | table_row | table_note | table_header | prose
     seq_in_block: int
@@ -37,7 +53,7 @@ class ChunkDraft:
 
 
 def estimate_tokens(text: str) -> int:
-    """Fast Chinese/English token estimator (~1.3x char/word hybrid)."""
+    """中英文混合轻量 token 估算器（规避引入重型分词器的内存与启动开销）。"""
     if not text:
         return 0
     cjk = sum(1 for c in text if "\u4e00" <= c <= "\u9fff")
@@ -49,12 +65,13 @@ def estimate_tokens(text: str) -> int:
 def compute_chunk_hash(
     text: str, doc_code: str, page_no: int, row_no: int | None
 ) -> str:
+    """基于文本与来源定位（文档码/页码/行号）计算 SHA-256，用于去重与增量变更识别。"""
     raw = f"{text}|{doc_code}|{page_no}|{row_no if row_no is not None else ''}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class Chunker:
-    """Splits logical parent blocks into child retrieval chunks."""
+    """将逻辑父块切分为面向混合检索的子块集合。"""
 
     def __init__(
         self,
@@ -117,10 +134,11 @@ class Chunker:
         rows = tbl.get("rows", [])
         footnotes = tbl.get("footnotes", [])
         heading = blk.heading or f"表{table_no or ''}"
+        # 超过 14 列通常为毕业要求支撑矩阵等宽表，需过滤空值与自动列号以防稀释语义
         is_wide_matrix = len(headers) > 14
         seq = 0
 
-        # 1. table_header chunk
+        # 1. 表头块（table_header）：保留表名与字段清单，便于回答“该表包含哪些信息”
         if headers:
             disp_headers = [
                 "课程类别"
@@ -153,7 +171,8 @@ class Chunker:
             )
             seq += 1
 
-        # 2. table_row chunks (one row = one chunk, narrative key:value format)
+        # 2. 数据行块（table_row）：一行一个独立切片，渲染为“字段：值”叙述体并附带语境前缀，
+        #    小计行显式标注“非要求学分”，防止下游模型误把分组小计当作模块学分要求。
         for row in rows:
             row_no = row.get("row_no")
             page_no = int(row.get("page") or blk.page_start)
@@ -187,7 +206,7 @@ class Chunker:
             body = "；".join(pairs) + "。"
             row_text = f"【{heading}｜第{row_no}行｜{blk.path}{mod_tag}{sub_tag}】\n{body}"
 
-            # Safety truncate/split if wide matrix row exceeds max_tokens
+            # 安全截断：防止超宽矩阵单行撑爆 Embedding 输入窗口
             if estimate_tokens(row_text) > self.max_tokens * 2:
                 row_text = row_text[: self.max_tokens * 3]
 
@@ -219,7 +238,7 @@ class Chunker:
             )
             seq += 1
 
-        # 3. table_note chunks
+        # 3. 表注块（table_note）：独立成块以免被数据行截断，保留选课限制与例外说明
         for fn in footnotes:
             fn_clean = fn.strip()
             if not fn_clean:
@@ -276,7 +295,7 @@ class Chunker:
 
         for part in parts:
             ptok = estimate_tokens(part)
-            # Keep numbered clause prefix attached to the current buffer if small
+            # 若缓冲区过短且紧接编号条款前缀，暂不切开以免孤立生成碎片标题块
             if buf and (buf_tok + ptok > budget) and not (
                 _CLAUSE_PREFIX_RE.match(part) and buf_tok < self.min_tokens
             ):
@@ -288,12 +307,13 @@ class Chunker:
                 buf_tok += ptok
         if buf:
             tail = "".join(buf).strip()
+            # 尾部余块小于最小阈值时回并进前一块，避免检索召回无上下文短碎片
             if groups and estimate_tokens(tail) < self.min_tokens:
                 groups[-1] = groups[-1] + "\n" + tail
             else:
                 groups.append(tail)
 
-        # Hard split if a single unpunctuated group still exceeds max_tokens
+        # 若存在无标点超长段导致仍超出上限，则按字符窗口硬切兜底
         final_groups: list[str] = []
         max_chars = max(200, budget * 2)
         for g in groups:
@@ -338,7 +358,7 @@ class Chunker:
         grade: int,
         doc_code: str,
     ) -> list[ChunkDraft]:
-        """Fixed-length baseline chunking (max 512 tokens, used for eval ablation)."""
+        """固定长度基线切片（约 512 token / 750 字符窗口），仅用于 A2/B2/C2 消融评测对比。"""
         raw = blk.text_plain.strip()
         if not raw:
             return []

@@ -1,4 +1,19 @@
-"""Cryptographic primitives for RSA-OAEP transport encryption, scrypt password hashing, and AES-GCM secret storage."""
+"""密码学原语工具集：RSA-OAEP 传输加密、scrypt 密码哈希、AES-256-GCM 静态加密及账号校验。
+
+职责：
+- 管理持久化 RSA-2048 密钥对，解密前端提交的敏感认证字段（密码、管理员注册密钥）；
+- 使用加盐 scrypt 慢哈希存储密码并采用常量时间比较校验，杜绝明文落库；
+- 使用 AES-256-GCM 对数据库内的系统密钥（如主管理员注册密钥）进行静态加密存储；
+- 校验用户名格式、密码强度并生成易读无歧义的随机注册密钥。
+
+输入/输出：
+- 输入：明文/Base64 密文、密钥路径、主密钥字符串；
+- 输出：PEM 公钥信息、Base64 密文/哈希串、解密明文或校验结果；异常时抛出 `AppError`。
+
+上下游调用关系：
+- 上游：`app.api.deps.ServiceRegistry`、`app.modules.auth.service.AuthService`；
+- 下游：依赖 `cryptography` 库与 `app.core.errors.AppError`。
+"""
 from __future__ import annotations
 
 import base64
@@ -24,16 +39,17 @@ SCRYPT_DKLEN = 32
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff]{3,32}$")
 _HAS_LETTER_RE = re.compile(r"[A-Za-z]")
 _HAS_DIGIT_RE = re.compile(r"[0-9]")
+# 去除 I/O/0/1 等易混淆字符，便于管理员人工抄录与输入注册密钥
 _KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def sha256_hex(value: str) -> str:
-    """Return lowercase SHA-256 hex digest of UTF-8 text."""
+    """返回 UTF-8 文本的小写 SHA-256 十六进制摘要。"""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def encrypt_with_public_key_pem(public_key_pem: str, plaintext: str) -> str:
-    """Encrypt UTF-8 plaintext with an RSA public key PEM (RSA-OAEP-SHA256) and return Base64."""
+    """使用 RSA 公钥 PEM（RSA-OAEP-SHA256）加密 UTF-8 明文并返回 Base64 字符串。"""
     pub = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
     ct = pub.encrypt(
         plaintext.encode("utf-8"),
@@ -47,7 +63,7 @@ def encrypt_with_public_key_pem(public_key_pem: str, plaintext: str) -> str:
 
 
 class RSATransportCipher:
-    """Manages an RSA-2048 keypair for encrypting sensitive auth payloads in transit."""
+    """管理 RSA-2048 密钥对，用于认证敏感字段的传输层加密解密（RSA-OAEP-SHA256）。"""
 
     algorithm: str = "RSA-OAEP-SHA256"
 
@@ -63,6 +79,7 @@ class RSATransportCipher:
 
     @staticmethod
     def _load_or_create_key(key_path: Path | None) -> rsa.RSAPrivateKey:
+        """若密钥文件存在则加载，否则生成新的 RSA-2048 私钥并按需持久化。"""
         if key_path is not None and key_path.is_file():
             loaded = serialization.load_pem_private_key(
                 key_path.read_bytes(), password=None
@@ -96,7 +113,8 @@ class RSATransportCipher:
         }
 
     def decrypt_b64(self, ciphertext_b64: str, key_id: str | None = None) -> str:
-        """Decrypt Base64 RSA-OAEP-SHA256 ciphertext back to UTF-8 plaintext."""
+        """校验 `key_id` 后将 Base64 RSA-OAEP-SHA256 密文解密为 UTF-8 明文。"""
+        # 公钥轮换/重启后若客户端持旧 key_id 提交，明确提示重新拉取公钥
         if key_id and key_id.strip() != self._key_id:
             raise AppError(
                 code="AUTH_KEY_EXPIRED",
@@ -129,7 +147,7 @@ class RSATransportCipher:
 
 
 def hash_password(password: str) -> str:
-    """Hash password with salted scrypt slow KDF (zero plaintext stored)."""
+    """使用随机盐 + scrypt 慢哈希生成密码摘要字符串（格式：`scrypt$N$r$p$salt$dk`）。"""
     salt = os.urandom(16)
     dk = hashlib.scrypt(
         password.encode("utf-8"),
@@ -145,7 +163,7 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """Verify password against a stored scrypt hash using constant-time comparison."""
+    """使用常量时间比较（`hmac.compare_digest`）核对明文密码与 scrypt 哈希，抵御时序攻击。"""
     try:
         parts = stored_hash.split("$")
         if len(parts) != 6 or parts[0] != "scrypt":
@@ -167,11 +185,12 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def _derive_aes_key(master_secret: str) -> bytes:
+    """通过域分隔前缀派生 256 位 AES-GCM 静态加密密钥。"""
     return hashlib.sha256(f"crag-secret-at-rest:{master_secret}".encode("utf-8")).digest()
 
 
 def encrypt_secret_at_rest(plaintext: str, master_secret: str) -> str:
-    """Encrypt secret text using AES-256-GCM with a random 12-byte nonce."""
+    """使用 AES-256-GCM 与随机 12 字节 nonce 加密静态敏感文本，输出 Base64(nonce+ct)。"""
     key = _derive_aes_key(master_secret)
     nonce = os.urandom(12)
     ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), None)
@@ -179,7 +198,7 @@ def encrypt_secret_at_rest(plaintext: str, master_secret: str) -> str:
 
 
 def decrypt_secret_at_rest(ciphertext_b64: str, master_secret: str) -> str:
-    """Decrypt AES-256-GCM Base64 ciphertext produced by encrypt_secret_at_rest."""
+    """解密 `encrypt_secret_at_rest` 生成的 Base64 AES-256-GCM 密文。"""
     key = _derive_aes_key(master_secret)
     raw = base64.b64decode(ciphertext_b64.encode("ascii"))
     if len(raw) < 13:
@@ -189,7 +208,7 @@ def decrypt_secret_at_rest(ciphertext_b64: str, master_secret: str) -> str:
 
 
 def validate_username(username: str) -> str:
-    """Validate and normalize username (3-32 chars: letters, digits, underscore, or CJK)."""
+    """校验并去除用户名首尾空白（3–32 位字母、数字、下划线或中文）。"""
     cleaned = (username or "").strip()
     if not _USERNAME_RE.match(cleaned):
         raise AppError(
@@ -201,7 +220,7 @@ def validate_username(username: str) -> str:
 
 
 def validate_password_strength(password: str) -> None:
-    """Ensure password length is 8-72 chars and contains both letters and digits."""
+    """校验密码长度为 8–72 位且同时包含字母与数字。"""
     if (
         len(password) < 8
         or len(password) > 72
@@ -216,6 +235,6 @@ def validate_password_strength(password: str) -> None:
 
 
 def generate_master_register_key() -> str:
-    """Generate an unambiguous random master admin registration key (CRAG-XXXX-XXXX-XXXX)."""
+    """生成不含易混淆字符的随机主管理员注册密钥（`CRAG-XXXX-XXXX-XXXX`）。"""
     segs = ["".join(secrets.choice(_KEY_ALPHABET) for _ in range(4)) for _ in range(3)]
     return f"CRAG-{segs[0]}-{segs[1]}-{segs[2]}"

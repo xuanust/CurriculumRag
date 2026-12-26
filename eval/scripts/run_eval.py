@@ -1,4 +1,29 @@
-"""Full M3 evaluation runner: pre-flight, smoke-40, 3x2 factorial (A1-C2), 4 ablations (E3-E6), DB persistence, and reports."""
+"""
+职责：M3 完整评估执行器，覆盖外部依赖预检、40 题 smoke 测试、3×2 全因子主实验（A1-C2）、
+      4 项消融实验（E3-E6）、断点续跑、eval_runs DB 持久化及验收报告生成。
+
+输入：
+  - eval/testset/testset_v1.jsonl、credit_fixtures.json
+  - eval/testset/ablation_e4_version.jsonl、ablation_e6_rewrite.jsonl
+  - SQLite 数据库 curriculum.db 与外部生成/向量/重排服务
+
+输出：
+  - 单次运行明细与断点缓存：eval/reports/runs/<run_code>.{progress.jsonl,json}
+  - 汇总与验收报告：eval/reports/summary_main_3x2.{json,md}、
+    summary_ablations.{json,md}、acceptance_report_v1.md
+  - 指定 --save-db 时 upsert 写入 eval_runs 表
+
+命令行用法：
+  python eval/scripts/run_eval.py --preflight-only
+  python eval/scripts/run_eval.py --mode smoke|main|ablation|all
+      [--config A1..C2] [--ablation E3..E6] [--concurrency 4]
+      [--judge/--no-judge] [--save-db] [--resume]
+
+上下游依赖：
+  - 上游：build_testset.py / validate_testset.py 冻结测试集、eval/scripts/metrics.py、
+    后端 ChatPipeline / FixedLengthIndexStore / CourseNormalizer / CreditAggregator / Providers
+  - 下游：eval/reports/ 评估报告产物与数据库 eval_runs 表
+"""
 from __future__ import annotations
 
 import argparse
@@ -43,6 +68,7 @@ TESTSET_DIR = REPO_ROOT / "eval" / "testset"
 REPORTS_DIR = REPO_ROOT / "eval" / "reports"
 RUNS_DIR = REPORTS_DIR / "runs"
 
+# 3×2 全因子主实验矩阵：3 档检索管线（纯稠密 / 混合RRF / 混合+重排）× 2 种切片策略（行级结构化 / 定长512）
 MAIN_CONFIGS: dict[str, dict[str, Any]] = {
     "A1": {"label": "纯稠密 × 行级结构化", "retrieval": "dense_only", "retrieval_mode": "dense_only", "use_rerank": False, "chunking": "row_structured"},
     "A2": {"label": "纯稠密 × 定长512", "retrieval": "dense_only", "retrieval_mode": "dense_only", "use_rerank": False, "chunking": "fixed_length"},
@@ -54,6 +80,7 @@ MAIN_CONFIGS: dict[str, dict[str, Any]] = {
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
+    """逐行读取 UTF-8 JSONL 文件并忽略空行。"""
     return [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -62,6 +89,7 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _parse_sse_stream(events_raw: list[str]) -> tuple[str, dict[str, Any]]:
+    """解析 ChatPipeline 输出的 SSE 事件序列，拼接 delta 正文并返回其余事件的最新字典映射。"""
     delta_buf: list[str] = []
     ev_map: dict[str, Any] = {}
     for raw in events_raw:
@@ -84,6 +112,7 @@ def _parse_sse_stream(events_raw: list[str]) -> tuple[str, dict[str, Any]]:
 
 
 async def run_preflight() -> bool:
+    """运行外部依赖预检（绕过缓存强制探测 DeepSeek 生成、Embedding 与 Rerank 可达性）。"""
     settings = get_settings()
     llm = LLMProvider(settings)
     embed = EmbedProvider(settings)
@@ -105,6 +134,7 @@ async def run_preflight() -> bool:
 
 
 def _seed_credit_fixtures(db, fixtures: dict[str, Any]) -> dict[str, str]:
+    """将学分核算夹具以 _eval_ 前缀临时导入 DB，返回 fixture_id -> student_hash 映射。"""
     agg = CreditAggregator(get_settings())
     hash_map: dict[str, str] = {}
     for fid, fx in fixtures.items():
@@ -124,6 +154,7 @@ def _seed_credit_fixtures(db, fixtures: dict[str, Any]) -> dict[str, str]:
 
 
 def _cleanup_credit_fixtures(db, hash_map: dict[str, str]) -> None:
+    """清理评估期间临时写入 DB 的 _eval_* 学分夹具记录，避免污染正式数据。"""
     agg = CreditAggregator(get_settings())
     for shash in hash_map.values():
         agg.clear_transcript(db, student_hash=shash)
@@ -132,6 +163,7 @@ def _cleanup_credit_fixtures(db, hash_map: dict[str, str]) -> None:
 def _check_credit_deterministic(
     db, case: dict[str, Any], shash: str
 ) -> tuple[bool | None, bool | None]:
+    """调用 CreditAggregator.summarize 对学分题执行确定性守恒与数值对账，返回 (一致通过, 基线缺失降级通过)。"""
     truth = case.get("expected_credit_truth")
     if not truth:
         return None, None
@@ -175,12 +207,14 @@ async def _eval_single_case(
     do_judge: bool,
     sem: asyncio.Semaphore,
 ) -> dict[str, Any]:
+    """在并发信号量控制下执行单题 SSE 问答、指标计算、可选 LLM 判分与 4 阶段失败归因。"""
     async with sem:
         db = get_session_factory()()
         try:
             shash = None
             cred_ok: bool | None = None
             bl_miss_ok: bool | None = None
+            # 学分题先执行确定性汇总对账，并将对应夹具 student_hash 透传给对话管线
             if case["question_type"] == "credit" and case.get("fixture_id"):
                 shash = credit_hash_map.get(case["fixture_id"])
                 if shash:
@@ -215,6 +249,7 @@ async def _eval_single_case(
             fin_chunks = eval_trace.get("final_chunks") or []
             ctx_text = eval_trace.get("context_text") or "\n".join(c.get("snippet") or "" for c in citations)
 
+            # 检索对齐口径：recall 基于重排后 final_chunks；precision 基于实际 citations（补回对应切片正文）
             gold_spans = case.get("gold_spans_json") or []
             if case["question_type"] != "out_of_scope":
                 recall, _ = match_gold_spans(fin_chunks, gold_spans)
@@ -345,6 +380,7 @@ def _upsert_eval_run(
     started_at: str,
     result_path: str,
 ) -> int:
+    """按 run_code 将实验配置、语料指纹、总体/分层指标及失败归因 upsert 写入 eval_runs 表。"""
     existing = db.query(EvalRun).filter(EvalRun.run_code == run_code).first()
     metrics_blob = dict(agg_result["overall"])
     metrics_blob["failures"] = agg_result["failures"]
@@ -389,9 +425,11 @@ async def run_config_experiment(
     save_db: bool,
     resume: bool,
 ) -> dict[str, Any]:
+    """运行单组实验配置，支持 progress.jsonl 逐题落盘断点续跑、夹具生命周期管理与可选 DB 持久化。"""
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     progress_file = RUNS_DIR / f"{run_code}.progress.jsonl"
     done_map: dict[str, dict[str, Any]] = {}
+    # 断点续跑：加载已完成的 case_uid 结果缓存，仅补跑剩余未完成题目
     if resume and progress_file.is_file():
         for row in _load_jsonl(progress_file):
             done_map[row["case_uid"]] = row
@@ -419,6 +457,7 @@ async def run_config_experiment(
         db_setup.close()
 
     try:
+        # 逐题并发执行并在完成瞬间追加写入 progress.jsonl 且 flush，防止中途异常丢失进度
         pending = [c for c in cases if c["case_uid"] not in done_map]
         if pending:
             sem = asyncio.Semaphore(max(1, concurrency))
@@ -456,6 +495,7 @@ async def run_config_experiment(
         finally:
             db_clean.close()
 
+    # 按原始题序整理结果并聚合写出 runs/<run_code>.json，可选同步 upsert 至 eval_runs 表
     ordered_results = [done_map[c["case_uid"]] for c in cases if c["case_uid"] in done_map]
     agg_result = aggregate_metrics(ordered_results)
     report_path = RUNS_DIR / f"{run_code}.json"
@@ -492,12 +532,12 @@ async def run_config_experiment(
 
 
 async def run_ablation_e3(fixtures: dict[str, Any]) -> dict[str, Any]:
-    """E3: CourseNormalizer credit constraint ON vs OFF."""
+    """E3 消融：对比 CourseNormalizer 开启/关闭学分硬约束（credit 模式 vs qa 模式）在 40 条真实课程名上的表现。"""
     db = get_session_factory()()
     try:
         norm = CourseNormalizer(db=db, settings=get_settings())
         rows = fixtures["fx_se2020_real"]["rows"]
-        # Pick courses without code / ambiguous testing
+        # 选取真实成绩单前 40 条含课程名与学分的记录，对比歧义率与未覆盖率
         samples = [r for r in rows if r.get("course_name") and r.get("credit")][:40]
 
         def _eval_mode(use_credit: bool) -> dict[str, Any]:
@@ -538,7 +578,7 @@ async def run_ablation_e3(fixtures: dict[str, Any]) -> dict[str, Any]:
 
 
 async def run_ablation_e4(concurrency: int = 4) -> dict[str, Any]:
-    """E4: Version filter ON (hard grade filter) vs OFF (mixed grades)."""
+    """E4 消融：对比版本硬过滤开启 vs 关闭（跨版混检）在 10 道跨版同名异学分题上的正确率。"""
     e4_cases = _load_jsonl(TESTSET_DIR / "ablation_e4_version.jsonl")
     settings = get_settings()
     pipe = ChatPipeline(settings=settings, index_manager=get_index_manager())
@@ -604,7 +644,7 @@ async def run_ablation_e5(
     concurrency: int,
     do_judge: bool,
 ) -> dict[str, Any]:
-    """E5: Assertion verifier ON vs OFF on 40-case subset (all traps + 20 O- + 8 D-)."""
+    """E5 消融：在 40 题子集（全部 trap_* + 20 道 O- + 补足 D-）上以 C1 配置对比断言级支撑校验开/关。"""
     traps = [c for c in all_cases if str(c.get("subtype") or "").startswith("trap_")]
     oos = [c for c in all_cases if c["question_type"] == "out_of_scope"]
     direct_extra = [c for c in all_cases if c["question_type"] == "direct" and not str(c.get("subtype") or "").startswith("trap_")][: max(0, 40 - len(traps) - len(oos))]
@@ -642,7 +682,7 @@ async def run_ablation_e5(
 
 
 async def run_ablation_e6(concurrency: int = 4) -> dict[str, Any]:
-    """E6: Multi-turn coreference rewrite ON vs OFF."""
+    """E6 消融：在 15 组双轮对话上对比多轮追问指代改写开启 vs 关闭的触发率及第二轮召回/精确率。"""
     e6_cases = _load_jsonl(TESTSET_DIR / "ablation_e6_rewrite.jsonl")
     settings = get_settings()
     pipe = ChatPipeline(settings=settings, index_manager=get_index_manager())
@@ -653,7 +693,7 @@ async def run_ablation_e6(concurrency: int = 4) -> dict[str, Any]:
             async with sem:
                 db = get_session_factory()()
                 try:
-                    # Turn 1 creates session with course name
+                    # 第 1 轮：建立包含目标课程名的会话上下文并获取 session_key
                     t1_evs = [
                         e
                         async for e in pipe.run_stream(
@@ -669,7 +709,7 @@ async def run_ablation_e6(concurrency: int = 4) -> dict[str, Any]:
                     _, t1_map = _parse_sse_stream(t1_evs)
                     skey = (t1_map.get("meta") or {}).get("session_key")
 
-                    # Turn 2 uses pronoun coreference
+                    # 第 2 轮：使用代词指代追问，评估是否触发改写及 final_chunks 召回/精确率
                     t2_evs = [
                         e
                         async for e in pipe.run_stream(
@@ -712,10 +752,12 @@ async def run_ablation_e6(concurrency: int = 4) -> dict[str, Any]:
 
 
 def _fmt_pct(v: Any) -> str:
+    """将 [0, 1] 浮点指标格式化为一位小数百分比字符串，非数值返回 '-'。"""
     return f"{float(v) * 100:.1f}%" if isinstance(v, (int, float)) else "-"
 
 
 def _fmt_ms(v: Any) -> str:
+    """将延迟数值格式化为整数毫秒字符串，非数值返回 '-'。"""
     return f"{int(v)} ms" if isinstance(v, (int, float)) else "-"
 
 
@@ -724,6 +766,7 @@ def _write_summary_reports(
     ablations: dict[str, Any],
     corpus_hash: str,
 ) -> None:
+    """渲染并写出 3×2 主实验汇总、E3-E6 消融报告及基于 C1 的 §8.5 14 项验收报告。"""
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     if main_results:
         (REPORTS_DIR / "summary_main_3x2.json").write_text(
@@ -812,7 +855,7 @@ def _write_summary_reports(
             ]
         (REPORTS_DIR / "summary_ablations.md").write_text("\n".join(alines) + "\n", encoding="utf-8")
 
-    # §8.5 14-item acceptance report grounded in C1
+    # 若包含生产配置 C1，则生成对照详细设计文档 §8.5 的 14 项 M3 验收报告
     c1 = main_results.get("C1")
     if c1:
         ov = c1["overall"]
@@ -857,6 +900,7 @@ def _write_summary_reports(
 
 
 async def async_main(args: argparse.Namespace) -> None:
+    """异步主流程：先执行外部依赖预检，再按 CLI 参数调度 smoke/主实验/定长索引构建/消融实验及报告生成。"""
     if args.preflight_only:
         ok = await run_preflight()
         sys.exit(0 if ok else 1)
@@ -891,6 +935,7 @@ async def async_main(args: argparse.Namespace) -> None:
         )
         return
 
+    # 若本次运行包含定长 512 切片配置（A2/B2/C2），先确保本地缓存索引已构建就绪
     fixed_store: FixedLengthIndexStore | None = None
     target_configs = (
         [args.config]
@@ -947,6 +992,7 @@ async def async_main(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    """命令行入口：解析 mode/config/ablation/concurrency/judge/save-db/resume/preflight-only 参数并启动评估。"""
     parser = argparse.ArgumentParser(description="CurriculumRAG M3 evaluation runner")
     parser.add_argument("--mode", choices=["smoke", "main", "ablation", "all"], default="smoke")
     parser.add_argument("--config", choices=list(MAIN_CONFIGS.keys()), default=None)

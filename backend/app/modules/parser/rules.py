@@ -1,4 +1,17 @@
-"""Parser rule-library loader (base.yaml -> {doc_code}.yaml)."""
+"""解析规则库加载器（先读 `base.yaml`，再按 `{doc_code}.yaml` 深度合并覆盖）。
+
+职责：
+    将培养方案解析的默认策略与单文档定制规则（如页码范围、方正 CMap 修复开关、
+    大类合订本排除章节/行标记、表头别名与模块映射）合并为统一的 `ParserProfile`。
+
+输入 / 输出：
+    - 输入：`doc_code` 及可选的规则目录路径 `rules_dir`。
+    - 输出：合并后的 `ParserProfile` 数据对象。
+
+上下游调用关系：
+    - 上游依赖：`app.core.config.get_settings`、`yaml`。
+    - 下游调用方：`app.modules.parser.parser`。
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,7 +25,7 @@ from app.core.config import get_settings
 
 @dataclass
 class ParserProfile:
-    """Merged parsing rules for a document."""
+    """单份文档生效的合并解析规则配置。"""
 
     doc_code: str = "base"
     page_range: list[int] | None = None
@@ -40,6 +53,7 @@ class ParserProfile:
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """递归合并规则字典：子字典逐键合并，列表与标量由覆盖文件整体替换。"""
     merged = dict(base)
     for k, v in override.items():
         if isinstance(v, dict) and isinstance(merged.get(k), dict):
@@ -52,7 +66,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 def load_parser_profile(
     doc_code: str, rules_dir: Path | None = None
 ) -> ParserProfile:
-    """Load base.yaml merged with optional {doc_code}.yaml."""
+    """加载 `base.yaml` 并叠加可选的 `{doc_code}.yaml` 覆盖规则，返回 `ParserProfile`。"""
     rdir = rules_dir or get_settings().parse_rules_path
     data: dict[str, Any] = {}
     base_file = rdir / "base.yaml"

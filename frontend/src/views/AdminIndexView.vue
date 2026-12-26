@@ -1,5 +1,13 @@
+<!--
+  管理后台 - 索引分区与重建视图
+  路由：`/admin/index`（需 admin / super_admin 角色）
+  职责：展示全局语料指纹（corpus_hash）、向量嵌入覆盖率、模型配置及各专业-版本分区状态，支持外部模型依赖实时探活和带串行锁的异步索引重建。
+  关联接口：`GET /api/admin/index/status`、`POST /api/admin/index/rebuild`、`GET /api/health/deps`。
+  上下游依赖：依赖 `api/http.ts`、`stores/admin.ts` 与 `types/api.ts`。
+-->
 <template>
   <div class="page-container">
+    <!-- 顶部核心指标卡片（语料指纹 / 嵌入覆盖率 / 嵌入重排模型 / 生成模型） -->
     <el-row :gutter="14">
       <el-col :xs="24" :md="6">
         <el-card shadow="never" class="stat-card">
@@ -37,6 +45,7 @@
       </el-col>
     </el-row>
 
+    <!-- 外部依赖实时探活结果栏 -->
     <el-card v-if="adminStore.depsHealth" shadow="never" style="margin-top: 14px">
       <div class="deps-row">
         <span>外部依赖实时探活：</span>
@@ -55,7 +64,7 @@
       </div>
     </el-card>
 
-    <!-- Partition Table -->
+    <!-- 各专业-版本索引分区与切片明细表 -->
     <el-card shadow="never" style="margin-top: 14px">
       <template #header>
         <div class="toolbar">
@@ -94,7 +103,7 @@
       </el-table>
     </el-card>
 
-    <!-- Rebuild Panel -->
+    <!-- 异步索引重建触发面板（支持按文档筛选与强制重算） -->
     <el-card shadow="never" style="margin-top: 14px">
       <template #header>
         <span class="title">触发异步索引重建（带串行锁与增量跳过）</span>
@@ -132,12 +141,14 @@ import { ApiError, apiFetch } from '@/api/http'
 import { useAdminStore } from '@/stores/admin'
 import type { IndexStatusResponse, TaskStatusResponse } from '@/types/api'
 
+/** 触发异步索引重建接口响应结构 */
 interface RebuildRes {
   task_id: string | null
   status: string
   corpus_hash: string
 }
 
+// 索引状态数据、重建目标文档、强制重算开关及异步任务进度
 const adminStore = useAdminStore()
 const loading = ref(false)
 const rebuilding = ref(false)
@@ -146,12 +157,14 @@ const selectedDocCodes = ref<string[]>([])
 const forceRebuild = ref(false)
 const rebuildTask = ref<TaskStatusResponse | null>(null)
 
+// 计算切片向量化覆盖率百分比文案
 const embedCoverageText = computed(() => {
   if (!status.value || !status.value.chunks_total) return '0%'
   const pct = (status.value.chunks_embedded / status.value.chunks_total) * 100
   return `${pct.toFixed(1)}%`
 })
 
+// 汇总所有分区中的文档编码供重建选择器多选
 const allDocCodes = computed(() => {
   const codes = new Set<string>()
   for (const p of status.value?.partitions || []) {
@@ -160,6 +173,7 @@ const allDocCodes = computed(() => {
   return Array.from(codes)
 })
 
+/** 拉取全局及分分区索引状态与模型配置 */
 async function loadStatus() {
   loading.value = true
   try {
@@ -175,6 +189,7 @@ async function loadStatus() {
 
 onMounted(loadStatus)
 
+/** 主动探活 DeepSeek / Embedding / Rerank 外部模型服务 */
 async function probeDeps() {
   try {
     await adminStore.fetchDepsHealth(true)
@@ -183,6 +198,7 @@ async function probeDeps() {
   }
 }
 
+/** 触发异步索引重建并轮询进度；语料指纹未变且未勾选强制重算时自动跳过，并发时提示 409 */
 async function triggerRebuild() {
   rebuilding.value = true
   try {
@@ -231,6 +247,7 @@ async function triggerRebuild() {
 </script>
 
 <style scoped>
+/* 顶部统计卡片、等宽指纹字体与重建操作栏样式 */
 .stat-card {
   height: 100%;
 }

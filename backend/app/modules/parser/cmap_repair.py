@@ -1,11 +1,26 @@
-"""Font-aware ToUnicode & CFF CharString-hash CMap repair for legacy FzBookMaker PDFs."""
+"""旧版方正 FzBookMaker PDF 的字体感知 ToUnicode 与 CFF CharString 指纹 CMap 修复模块。
+
+职责：
+    针对历史培养方案 PDF 中 FzBookMaker 子集字体 ToUnicode 缺失或映射错乱的问题，
+    优先提取嵌入 CFF 字体的 CharString 字节流 SHA-256 指纹还原真实 Unicode 字符；
+    若无 CFF 流可用，则退化为按子集字体名（DlFont*）查静态兜底表。
+
+输入 / 输出：
+    - 输入：PDF 文件路径、CFF 字体字节流，或 `pdfplumber` 的 Page 对象。
+    - 输出：`(fontname, raw_char) -> 真实 Unicode 字符` 映射表，并原地修改 `page.chars`。
+
+上下游调用关系：
+    - 上游依赖：`pymupdf`（按需懒加载提取嵌入字体）、标准库 `hashlib`。
+    - 下游调用方：`app.modules.parser.parser`、`app.modules.parser.college_splitter`。
+"""
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
 from typing import Any
 
-# Canonical CFF CharString SHA-256[:16] -> true Unicode char across Nanchang Univ. 2020 PDFs
+# CFF CharString 轮廓字节流 SHA-256[:16] -> 真实 Unicode 字符（基于南昌大学 2020 版 PDF 标定）。
+# 采用轮廓哈希而非字形编码，是因为不同 PDF 子集中同一字形的 GID/编码可能漂移，而 CharString 字节稳定不变。
 CFF_HASH_TO_CHAR: dict[str, str] = {
     "017ace7eda861567": "2",
     "4579510bffac8aae": "0",
@@ -112,7 +127,7 @@ CFF_HASH_TO_CHAR: dict[str, str] = {
     "4865059395a11af9": "Ⅱ",
 }
 
-# Fallback 1-to-1 glyph mapping for FzBookMaker2DlFont2 (when CFF stream unavailable)
+# 静态兜底表：当嵌入字体不是 CFF 或无法提取字节流时，按 FzBookMaker2DlFont2 做一对一字符还原
 FBM2_MAP: dict[str, str] = {
     '"': "0",
     "#": "1",
@@ -228,6 +243,7 @@ FBM037_MAP: dict[str, str] = {
 
 
 def _read_cff_index(buf: bytes, pos: int) -> tuple[list[bytes], int]:
+    """读取 CFF 二进制流中的一个 INDEX 结构，返回条目字节列表与结束偏移。"""
     count = int.from_bytes(buf[pos : pos + 2], "big")
     pos += 2
     if count == 0:
@@ -238,12 +254,14 @@ def _read_cff_index(buf: bytes, pos: int) -> tuple[list[bytes], int]:
         int.from_bytes(buf[pos + i * off_size : pos + (i + 1) * off_size], "big")
         for i in range(count + 1)
     ]
+    # CFF INDEX 的偏移量规定为 1-based，因此数据区起点需要减 1
     data_start = pos + (count + 1) * off_size - 1
     items = [buf[data_start + offsets[i] : data_start + offsets[i + 1]] for i in range(count)]
     return (items, data_start + offsets[-1])
 
 
 def _parse_cff_dict(raw: bytes) -> dict[Any, list[Any]]:
+    """解析 CFF TopDICT 字节流，返回 `{操作码: 操作数列表}`。"""
     out: dict[Any, list[Any]] = {}
     stack: list[Any] = []
     i = 0
@@ -252,6 +270,7 @@ def _parse_cff_dict(raw: bytes) -> dict[Any, list[Any]]:
         if b0 <= 21:
             op: Any = b0
             i += 1
+            # 12 为双字节转义操作码前缀，需再读取下一字节组成元组键
             if op == 12 and i < len(raw):
                 op = (12, raw[i])
                 i += 1
@@ -273,6 +292,7 @@ def _parse_cff_dict(raw: bytes) -> dict[Any, list[Any]]:
             stack.append(-(b0 - 251) * 256 - raw[i + 1] - 108)
             i += 2
         elif b0 == 30:
+            # 浮点 BCD 编码操作数在 TopDICT 偏移定位中用不到，扫描至半字节 0xF 结束符后以 0.0 占位
             i += 1
             while i < len(raw) and (raw[i] & 0x0F) != 0x0F and (raw[i] >> 4) != 0x0F:
                 i += 1
@@ -284,22 +304,25 @@ def _parse_cff_dict(raw: bytes) -> dict[Any, list[Any]]:
 
 
 def extract_cff_glyph_hashes(cff_bytes: bytes) -> dict[str, str]:
-    """Parse an embedded CFF Type1 font stream and return {glyph_name: sha256[:16]}."""
+    """解析嵌入的 CFF Type1 字体流，返回 `{字形名: CharString SHA-256 前 16 位}`。"""
     if len(cff_bytes) < 4:
         return {}
     hdr_size = cff_bytes[2]
+    # 依次跳过 Name INDEX，解析 TopDICT INDEX 与 String INDEX
     _names, pos = _read_cff_index(cff_bytes, hdr_size)
     top_dicts, pos = _read_cff_index(cff_bytes, pos)
     if not top_dicts:
         return {}
     strings, _pos = _read_cff_index(cff_bytes, pos)
     td = _parse_cff_dict(top_dicts[0])
+    # TopDICT 操作码 17 指向 CharStrings INDEX，操作码 15 指向 charset 表
     if 17 not in td:
         return {}
     cset_off = int(td.get(15, [0])[0])
     cs_off = int(td[17][0])
     cstrings, _ = _read_cff_index(cff_bytes, cs_off)
 
+    # 解析 charset 将 GID 映射到 SID（GID 0 固定为 .notdef）
     sids = [0]
     if cset_off > 2 and cset_off < len(cff_bytes):
         fmt = cff_bytes[cset_off]
@@ -309,6 +332,7 @@ def extract_cff_glyph_hashes(cff_bytes: bytes) -> dict[str, str]:
                 sids.append(int.from_bytes(cff_bytes[p : p + 2], "big"))
                 p += 2
         elif fmt in (1, 2):
+            # format 1/2 采用区间游程压缩，区别仅在 nLeft 字段为 1 字节或 2 字节
             cb = 1 if fmt == 1 else 2
             while len(sids) < len(cstrings) and p + 2 + cb <= len(cff_bytes):
                 first = int.from_bytes(cff_bytes[p : p + 2], "big")
@@ -322,6 +346,7 @@ def extract_cff_glyph_hashes(cff_bytes: bytes) -> dict[str, str]:
     gmap: dict[str, str] = {}
     for gid in range(1, min(len(cstrings), len(sids))):
         sid = sids[gid]
+        # CFF 规范规定 0..390 为标准字符串，SID >= 391 才从自定义 String INDEX 读取字形名（如 G2A）
         gname = (
             strings[sid - 391].decode("latin1")
             if sid >= 391 and (sid - 391) < len(strings)
@@ -332,7 +357,7 @@ def extract_cff_glyph_hashes(cff_bytes: bytes) -> dict[str, str]:
 
 
 def build_pdf_font_char_map(pdf_path: Path | str) -> dict[tuple[str, str], str]:
-    """Scan embedded FzBookMaker CFF fonts in a PDF and map (fontname, raw_char) -> char."""
+    """扫描 PDF 中嵌入的 FzBookMaker CFF 字体，构建 `(fontname, raw_char) -> 真实字符` 映射表。"""
     import pymupdf  # lazy import
 
     mapping: dict[tuple[str, str], str] = {}
@@ -342,6 +367,7 @@ def build_pdf_font_char_map(pdf_path: Path | str) -> dict[tuple[str, str], str]:
         for page in doc:
             for f in page.get_fonts(full=True):
                 xref, basefont = int(f[0]), str(f[3] or "")
+                # 按 xref 去重并仅处理 FzBookMaker 字体，避免重复解析大字体流
                 if xref in seen_xrefs or "FzBookMaker" not in basefont:
                     continue
                 seen_xrefs.add(xref)
@@ -352,9 +378,11 @@ def build_pdf_font_char_map(pdf_path: Path | str) -> dict[tuple[str, str], str]:
                 if ext != "cff" or not raw_font:
                     continue
                 gmap = extract_cff_glyph_hashes(raw_font)
+                # 同时写入去前缀的短字体名，兼容 pdfplumber 可能剥离随机子集前缀的情况
                 short_font = basefont.split("+")[-1]
                 for gname, h in gmap.items():
                     true_ch = CFF_HASH_TO_CHAR.get(h)
+                    # 方正子集字形名形如 Gxx，后两位为十六进制原始字符码
                     if not true_ch or not (gname.startswith("G") and len(gname) == 3):
                         continue
                     try:
@@ -364,6 +392,7 @@ def build_pdf_font_char_map(pdf_path: Path | str) -> dict[tuple[str, str], str]:
                     raw_ch = chr(code)
                     mapping[(basefont, raw_ch)] = true_ch
                     mapping.setdefault((short_font, raw_ch), true_ch)
+                    # PDF 文本提取时常把 ASCII ' / ` 转为中文/排版弯引号，需同步挂载别名
                     if code == 0x27:
                         mapping[(basefont, "\u2019")] = true_ch
                         mapping.setdefault((short_font, "\u2019"), true_ch)
@@ -376,7 +405,8 @@ def build_pdf_font_char_map(pdf_path: Path | str) -> dict[tuple[str, str], str]:
 
 
 def map_char_for_font(ch: str, fontname: str) -> str:
-    """Map a single character using its PDF subset font name (fallback when CFF map absent)."""
+    """无 CFF 映射时，按 PDF 子集字体名兜底映射单个字符。"""
+    # 常规汉字已能正常解码，直接跳过；仅放行易与方正编码混淆的弯引号
     if not ch or (ord(ch) >= 0x4E00 and ch not in ("\u2018", "\u2019")):
         return ch
     fn = fontname or ""
@@ -405,12 +435,13 @@ def repair_pdfplumber_page(
     page: Any,
     pdf_font_map: dict[tuple[str, str], str] | None = None,
 ) -> int:
-    """Repair broken FzBookMaker glyph texts in-place on a pdfplumber Page.chars list."""
+    """原地修复 `pdfplumber.Page.chars` 中损坏的 FzBookMaker 字形文本，返回修复字符数。"""
     repaired = 0
     for ch in page.chars:
         orig = ch.get("text", "")
         fn = ch.get("fontname", "") or ""
         mapped = orig
+        # 查找顺序：完整字体名 CFF 指纹 -> 去子集前缀短名 CFF 指纹 -> 字体名静态兜底表
         if pdf_font_map and "FzBookMaker" in fn:
             hit = pdf_font_map.get((fn, orig))
             if hit is None:
@@ -428,7 +459,7 @@ def repair_pdfplumber_page(
 
 
 def repair_text_fallback(text: str) -> str:
-    """Fallback string repair (primarily digits/codes) when font metadata is unavailable."""
+    """缺乏字体元信息时的字符串兜底修复（主要用于还原数字与课程编码）。"""
     if not text:
         return text
     return "".join(FBM2_MAP.get(ch, ch) for ch in text)

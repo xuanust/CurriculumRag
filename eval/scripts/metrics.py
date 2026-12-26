@@ -1,4 +1,23 @@
-"""All 11 §8.4 evaluation metrics, Appendix B-6 LLM judge, and 4-stage failure attribution."""
+"""
+职责：实现详细设计文档 §8.4 评估指标计算、附录 B-6 LLM-as-judge 判分（忠实度与相关性），
+      以及失败用例的 4 阶段归因（retrieval / rerank / generation / verification）。
+
+输入：
+  - 单题评估跟踪信息（答案、引用列表、初检/重排后切片、gold_spans_json、key_elements 等）
+  - 可选 LLMProvider 实例（用于异步调用忠实度与相关性评审模型）
+
+输出：
+  - 单题指标（无引用断言率、召回/精确率、关键要素命中、引用命中、LLM 判分结果）
+  - 失败归因字典 {case_uid, stage, reason} 或 None
+  - aggregate_metrics 汇总后的 {overall, by_type, failures} 结构
+
+命令行用法：
+  本模块不直接独立运行，由 eval/scripts/run_eval.py 导入调用。
+
+上下游依赖：
+  - 上游：eval/scripts/run_eval.py 解析 SSE 流后传入的评估跟踪数据
+  - 下游：eval/scripts/run_eval.py 报告渲染与 eval_runs 落库
+"""
 from __future__ import annotations
 
 import json
@@ -6,6 +25,7 @@ import math
 import re
 from typing import Any
 
+# 附录 B-6 忠实度判分提示词：要求评审模型拆分断言并逐条给出 supported/weak/unsupported
 APPENDIX_B6_JUDGE_PROMPT = """你是严格的评分员。判断【答案】中的每个断言是否被【证据】支持。
 
 对每个断言输出：
@@ -19,6 +39,7 @@ unsupported：证据中找不到，或数字来自"小计"行而断言用作要�
 证据：{evidence}
 答案：{answer}"""
 
+# 答案相关性 1-5 整数判分提示词（后续在 judge_answer_with_llm 中线性归一化到 [0, 1]）
 _RELEVANCY_PROMPT = """你是严格的问答评审员。请评估【答案】对【问题】的回应相关性与完整性，给出 1–5 整数分：
 5=直接完整回答问题，无跑题；4=基本回答，略欠细节；3=部分回应；2=答非所问但有关联；1=完全无关或错误。
 只输出 JSON：{{"score": 1到5的整数, "reason": "简短理由"}}
@@ -35,7 +56,7 @@ _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 
 
 def extract_substantive_sentences(answer: str) -> list[str]:
-    """Extract substantive factual sentences (excluding short fillers/headings)."""
+    """抽取答案中的实质性事实断言句（剔除过短文本、标题、无数字表头、过渡寒暄及免责声明）。"""
     if not answer or not answer.strip():
         return []
     out: list[str] = []
@@ -53,14 +74,14 @@ def extract_substantive_sentences(answer: str) -> list[str]:
             continue
         if "不构成毕业资格认定" in s:
             continue
-        # Substantive if contains a number, course brackets, or assertive colon/statement >= 12 chars
+        # 含数字、书名号、核心业务词或长度 >= 16 的句子视为需要引用的实质断言
         if _NUM_RE.search(s) or "《" in s or "学分" in s or "学时" in s or "学期" in s or len(s) >= 16:
             out.append(s)
     return out
 
 
 def compute_uncited_assertion_rate(answer: str, *, is_refused: bool = False) -> float | None:
-    """Fraction of substantive assertions lacking any [n] citation marker."""
+    """计算无引用断言率 = 不含 [n] 引用标记的实质断言句数 / 实质断言句总数（拒答题返回 None）。"""
     if is_refused:
         return None
     sents = extract_substantive_sentences(answer)
@@ -71,6 +92,7 @@ def compute_uncited_assertion_rate(answer: str, *, is_refused: bool = False) -> 
 
 
 def _norm_num_token(tok: str) -> str:
+    """将数值字符串归一化（如 '4.0' -> '4'），便于引用数字集合交集比对。"""
     try:
         v = float(tok)
         return str(int(v)) if v.is_integer() else f"{v:g}"
@@ -79,11 +101,12 @@ def _norm_num_token(tok: str) -> str:
 
 
 def _text_contains_term(text: str, term: str) -> bool:
+    """判断文本是否包含目标词项；对纯数值词项按 float 等价比较（如 4 与 4.0 视为相等）。"""
     if not term:
         return True
     if term in text:
         return True
-    # Treat 4 and 4.0 as equal for numeric terms
+    # 纯数值兜底比较：忽略小数位尾随零差异
     if re.fullmatch(r"\d+(?:\.\d+)?", term.strip()):
         target = float(term.strip())
         for m in _NUM_RE.finditer(text):
@@ -96,9 +119,11 @@ def match_gold_spans(
     candidates: list[dict[str, Any]],
     gold_spans: list[dict[str, Any]],
 ) -> tuple[float | None, float | None]:
-    """Cross-chunking alignment by (major, grade, page_no) + key_terms text match.
+    """跨切片策略对齐口径：按 (major, grade, page_no) 与全部 key_terms 文本命中匹配。
 
-    Returns (context_recall, context_precision).
+    返回 (context_recall, context_precision)：
+      - context_recall = 被至少一个候选命中的 gold_span 数 / gold_span 总数
+      - context_precision = 命中至少一个 gold_span 的候选数 / 候选总数
     """
     if not gold_spans:
         return None, None
@@ -132,6 +157,7 @@ def match_gold_spans(
 
 
 def compute_key_element_hit(answer: str, key_elements: list[str]) -> bool:
+    """检查回答文本是否命中全部 key_elements（数值按等价规则匹配）。"""
     if not key_elements:
         return True
     return all(_text_contains_term(answer or "", str(k)) for k in key_elements)
@@ -142,10 +168,10 @@ def compute_citation_hit(
     citations: list[dict[str, Any]],
     gold_spans: list[dict[str, Any]] | None = None,
 ) -> float | None:
-    """Return 1.0 if at least one citation actually supports the answer/gold span, else 0.0."""
+    """判断引用列表是否支撑回答或 gold_span（无引用返回 None；命中返回 1.0，否则 0.0）。"""
     if not citations:
         return None
-    # Check citation snippet overlap with answer numbers or gold spans
+    # 1) 优先检验引用片段是否与 gold_spans 存在对齐命中
     ans_nums = {_norm_num_token(m.group(0)) for m in _NUM_RE.finditer(answer or "")}
     cite_text = "\n".join((c.get("snippet") or "") for c in citations)
     cite_nums = {_norm_num_token(m.group(0)) for m in _NUM_RE.finditer(cite_text)}
@@ -155,13 +181,13 @@ def compute_citation_hit(
         if rec is not None and rec > 0:
             return 1.0
 
-    # Fallback factual grounding check: citations share concrete numbers or title words
+    # 2) 兜底事实校验：引用与回答共享关键数值或书名号课程名
     if ans_nums and ans_nums & cite_nums:
         return 1.0
     ans_terms = re.findall(r"《([^》]{2,20})》", answer or "")
     if ans_terms and any(t in cite_text for t in ans_terms):
         return 1.0
-    # Generic prose support check: >= 4 overlapping bigrams
+    # 3) 通用文本支撑兜底：去空白标点后字符二元组重合数 >= 4
     a_clean = re.sub(r"[\s\W_]+", "", answer or "")
     c_clean = re.sub(r"[\s\W_]+", "", cite_text)
     if len(a_clean) >= 6 and len(c_clean) >= 6:
@@ -173,6 +199,7 @@ def compute_citation_hit(
 
 
 def _parse_json_loose(raw: str) -> Any:
+    """宽松解析 LLM 输出的 JSON（自动剥离 Markdown 代码块围栏或正则提取首个 JSON 片段）。"""
     txt = (raw or "").strip()
     if txt.startswith("```"):
         txt = re.sub(r"^```(?:json)?\s*", "", txt)
@@ -197,7 +224,12 @@ async def judge_answer_with_llm(
     evidence_text: str,
     timeout_read: float = 45.0,
 ) -> dict[str, Any]:
-    """Run Appendix B-6 faithfulness judge and 1-5 relevancy judge."""
+    """执行 LLM-as-judge 判分：附录 B-6 断言级忠实度与 1-5 相关性（归一化至 [0, 1]）。
+
+    公式：
+      - faithfulness = verdict == "supported" 的断言数 / 断言总数
+      - answer_relevancy = (clamp(score, 1, 5) - 1) / 4
+    """
     result: dict[str, Any] = {
         "faithfulness": None,
         "answer_relevancy": None,
@@ -207,6 +239,7 @@ async def judge_answer_with_llm(
     if not answer.strip() or not evidence_text.strip():
         return result
 
+    # 1) 忠实度判分（temperature=0 保证评审稳定性，兼容列表/单对象/assertions 包装三种 JSON 返回形态）
     try:
         prompt = APPENDIX_B6_JUDGE_PROMPT.format(
             evidence=evidence_text[:5000],
@@ -234,6 +267,7 @@ async def judge_answer_with_llm(
     except Exception as exc:
         result["judge_error"] = str(exc)
 
+    # 2) 相关性判分：将 1-5 整数分线性映射到 [0, 1]
     try:
         r_prompt = _RELEVANCY_PROMPT.format(
             question=question[:500],
@@ -256,7 +290,12 @@ async def judge_answer_with_llm(
 
 
 def classify_failure_stage(case: dict[str, Any], trace: dict[str, Any]) -> dict[str, str] | None:
-    """Attribute failed case into one of 4 stages: retrieval | rerank | generation | verification."""
+    """将失败题归因至 4 个阶段之一：retrieval | rerank | generation | verification（未失败返回 None）。
+
+    判定顺序：范围外未拒答(verification) -> 误拒(按初检/重排召回细分为 retrieval/rerank/verification)
+             -> 系统异常(generation) -> 未命中关键要素(按召回细分为 retrieval/rerank/generation)
+             -> 忠实度 < 0.80(verification)。
+    """
     qtype = case.get("question_type")
     status = trace.get("status", "error")
     refusal_code = trace.get("refusal_code")
@@ -303,7 +342,7 @@ def classify_failure_stage(case: dict[str, Any], trace: dict[str, Any]) -> dict[
             "reason": f"系统错误 (code={refusal_code})",
         }
 
-    # Check key elements for answered/degraded cases
+    # 对已作答/降级回答校验 key_elements，结合初检与重排召回区分检索/重排/生成故障
     if ke and not compute_key_element_hit(answer, ke):
         pre_rec, _ = match_gold_spans(pre_cands, gold_spans)
         fin_rec, _ = match_gold_spans(final_cands, gold_spans)
@@ -325,7 +364,7 @@ def classify_failure_stage(case: dict[str, Any], trace: dict[str, Any]) -> dict[
             "reason": f"已召回原文但回答未命中关键要素 {ke}",
         }
 
-    # Check faithfulness drop if judged
+    # 已通过要素命中但 LLM 忠实度低于 0.80 阈值时，归入 verification 阶段
     faith = trace.get("faithfulness")
     if faith is not None and faith < 0.80:
         return {
@@ -337,6 +376,7 @@ def classify_failure_stage(case: dict[str, Any], trace: dict[str, Any]) -> dict[
 
 
 def _mean_or_none(vals: list[float | None]) -> float | None:
+    """忽略 None 计算均值并保留 4 位小数；无有效值时返回 None。"""
     clean = [float(v) for v in vals if v is not None]
     if not clean:
         return None
@@ -344,6 +384,7 @@ def _mean_or_none(vals: list[float | None]) -> float | None:
 
 
 def _percentile(vals: list[int | float | None], pct: float) -> int | None:
+    """按 ceil(N * pct) - 1 下标计算分位数并四舍五入为整数毫秒（过滤 None 与负值）。"""
     clean = sorted(float(v) for v in vals if v is not None and v >= 0)
     if not clean:
         return None
@@ -352,7 +393,7 @@ def _percentile(vals: list[int | float | None], pct: float) -> int | None:
 
 
 def aggregate_metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate per-case results into overall (§8.4), by_type, and failures."""
+    """将逐题评估结果汇总为 overall（§8.4 全量指标）、by_type（4 类题型分层）和 failures 归因列表。"""
     total = len(results)
     answerable = [r for r in results if r["question_type"] in ("direct", "multihop", "credit")]
     oos = [r for r in results if r["question_type"] == "out_of_scope"]
@@ -365,12 +406,12 @@ def aggregate_metrics(results: list[dict[str, Any]]) -> dict[str, Any]:
     oos_refused = sum(1 for r in oos if r.get("status") == "refused")
     false_refused = sum(1 for r in answerable if r.get("status") == "refused")
 
-    # Credit deterministic consistency
+    # 学分核算确定性一致性、基线缺失降级与跨版本对比准确率
     cred_checks = [r.get("credit_consistent") for r in credit_res if r.get("credit_consistent") is not None]
     bl_miss_checks = [r.get("baseline_missing_ok") for r in missing_bl_res if r.get("baseline_missing_ok") is not None]
     cross_ver_hits = [1.0 if r.get("key_element_hit") else 0.0 for r in cross_ver_res]
 
-    # Refusal wording compliance (explicitly explains scope/ungrounded)
+    # 拒答文案合规率：已拒答的 O- 类题中明确包含范围/无依据说明关键词的比例
     ref_wording = [
         1.0
         for r in oos

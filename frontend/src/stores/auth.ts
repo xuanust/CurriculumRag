@@ -1,3 +1,9 @@
+/**
+ * 用户认证与权限状态 Store（Pinia）
+ * - 职责：管理登录令牌、当前用户资料、角色计算属性、可选专业列表，并封装 RSA-OAEP 加密登录、注册、改密、资料更新与登出流程。
+ * - 关联接口：`/api/auth/me`、`/api/auth/login`、`/api/auth/register`、`/api/auth/profile`、`/api/auth/change-password`、`/api/auth/logout`。
+ * - 上下游依赖：依赖 `api/http.ts`、`utils/crypto.ts`、`stores/admin.ts`；供路由守卫、顶栏、登录/注册页及个人中心弹窗调用。
+ */
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import {
@@ -11,6 +17,7 @@ import { useAdminStore } from '@/stores/admin'
 import type { AuthResponse, MeResponse, UserProfile } from '@/types/api'
 import { withEncryptedPayload } from '@/utils/crypto'
 
+// 接口不可用或未返回专业列表时的兜底专业选项
 const FALLBACK_MAJORS = [
   '软件工程',
   '网络空间安全',
@@ -20,6 +27,7 @@ const FALLBACK_MAJORS = [
   '播音与主持艺术',
 ]
 
+/** 全局认证与角色状态 Store */
 export const useAuthStore = defineStore('auth', () => {
   const accessToken = ref<string>(getStoredAccessToken())
   const user = ref<UserProfile | null>(null)
@@ -27,6 +35,7 @@ export const useAuthStore = defineStore('auth', () => {
   const initialized = ref<boolean>(false)
   const loading = ref<boolean>(false)
 
+  /** 角色与登录态派生属性 */
   const isLoggedIn = computed(() => Boolean(accessToken.value && user.value))
   const isAdmin = computed(
     () => user.value?.role === 'admin' || user.value?.role === 'super_admin',
@@ -39,6 +48,7 @@ export const useAuthStore = defineStore('auth', () => {
   })
   const defaultHomePath = computed(() => (isAdmin.value ? '/admin/documents' : '/'))
 
+  /** 应用认证响应结果并持久化令牌 */
   function applyAuth(res: AuthResponse, rememberMe: boolean) {
     setStoredAccessToken(res.access_token, rememberMe)
     accessToken.value = res.access_token
@@ -46,6 +56,7 @@ export const useAuthStore = defineStore('auth', () => {
     initialized.value = true
   }
 
+  /** 清空本地登录态与令牌，并关闭调试透视开关 */
   function clearLocalAuth() {
     clearStoredAccessToken()
     accessToken.value = ''
@@ -54,6 +65,7 @@ export const useAuthStore = defineStore('auth', () => {
     adminStore.setDebugMode(false)
   }
 
+  /** 通过 `/api/auth/me` 静默刷新用户资料与可选专业列表 */
   async function refreshAvailableMajors() {
     if (!accessToken.value) return
     try {
@@ -65,10 +77,11 @@ export const useAuthStore = defineStore('auth', () => {
       }
       user.value = me.user
     } catch {
-      // ignore non-fatal refresh error
+      // 忽略非致命的专业列表刷新失败
     }
   }
 
+  /** 启动或路由守卫阶段校验本地令牌并初始化用户会话 */
   async function initAuth(force = false): Promise<boolean> {
     if (initialized.value && !force) {
       return isLoggedIn.value
@@ -97,6 +110,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  /** 密码经 RSA-OAEP 加密后提交登录，成功后刷新可选专业列表 */
   async function login(params: {
     username: string
     password: string
@@ -125,6 +139,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  /** 注册普通用户或管理员（密码及管理员注册密钥均经 RSA-OAEP 加密提交） */
   async function register(params: {
     username: string
     password: string
@@ -167,6 +182,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  /** 更新当前用户昵称及默认专业/入学年月 */
   async function updateProfile(payload: {
     display_name?: string | null
     default_major?: string | null
@@ -180,6 +196,7 @@ export const useAuthStore = defineStore('auth', () => {
     return updated
   }
 
+  /** 使用 RSA-OAEP 加密提交旧/新密码并刷新登录令牌 */
   async function changePassword(
     oldPassword: string,
     newPassword: string,
@@ -202,6 +219,7 @@ export const useAuthStore = defineStore('auth', () => {
     return res
   }
 
+  /** 退出登录：可选通知服务端吊销令牌，并清理本地状态 */
   async function logout(callServer = true): Promise<void> {
     if (callServer && accessToken.value) {
       try {
@@ -210,7 +228,7 @@ export const useAuthStore = defineStore('auth', () => {
           skipUnauthorizedHandler: true,
         })
       } catch {
-        // ignore server logout failure when clearing local session
+        // 即使服务端登出失败也继续清理本地登录态
       }
     }
     clearLocalAuth()

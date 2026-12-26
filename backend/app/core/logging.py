@@ -1,4 +1,17 @@
-"""Logging setup with secret redaction."""
+"""带敏感信息脱敏过滤的日志配置模块。
+
+职责：
+- 通过正则与 `logging.Filter` 在输出前掩码 `sk-...` API Key 与 `Bearer ...` 令牌；
+- 为各模块提供统一格式、防重复挂载 handler 的 Logger 获取函数。
+
+输入/输出：
+- 输入：日志记录器名称与原始日志消息/参数；
+- 输出：挂载了 `SecretRedactingFilter` 的标准 `logging.Logger` 实例。
+
+上下游调用关系：
+- 上游：`app.core.config`、`app.core.pipeline`、`app.providers.llm` 等需要日志的模块；
+- 下游：纯标准库模块（`logging`、`re`）。
+"""
 from __future__ import annotations
 
 import logging
@@ -11,12 +24,12 @@ _SECRET_RE = re.compile(
 
 
 def redact_secrets(text: str) -> str:
-    """Redact API keys and bearer tokens from log strings."""
+    """将日志文本中的 API Key 与 Bearer 令牌截断掩码，仅保留前 6 个字符。"""
     return _SECRET_RE.sub(lambda m: m.group(0)[:6] + "****", text)
 
 
 class SecretRedactingFilter(logging.Filter):
-    """Filter that scrubs secrets from log record messages."""
+    """在日志记录发出前清洗 `msg` 与格式化参数（`args`）中的敏感凭证。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
@@ -35,7 +48,7 @@ class SecretRedactingFilter(logging.Filter):
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Create or retrieve a module logger with redaction filter attached."""
+    """创建或复用挂载了脱敏过滤器的模块级 Logger（关闭 propagate 防止重复打印）。"""
     logger = logging.getLogger(name)
     if not logger.handlers:
         handler = logging.StreamHandler()

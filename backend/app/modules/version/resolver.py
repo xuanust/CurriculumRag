@@ -1,4 +1,17 @@
-"""Version resolution and enrollment year-month mapping (§4.12)."""
+"""培养方案版本解析与入学年月动态映射模块（§4.12）。
+
+职责：
+    依据问句年份、显式版本覆盖、入学年月（`YYYY-MM`）、请求/会话年级及最新可答版本，
+    按 6 级优先级解析本次请求对应的培养方案 `(major, grade)` 或跨版本对比模式。
+
+输入 / 输出：
+    - 输入：DB 会话、`major`、`question`、`version_override`、`enrollment_ym`、`request_grade`、`session_grade`。
+    - 输出：`VersionRef`（含命中版本元信息、来源标记 `source`、跨版本对比标志或缺失原因 `missing_reason`）。
+
+上下游调用关系：
+    - 上游依赖：`app.core.config`、`app.db.models.Document`。
+    - 下游调用方：`app.api.routes_chat`、`app.api.routes_credit`、`app.core.pipeline`、`app.modules.gatekeeper.gatekeeper`。
+"""
 from __future__ import annotations
 
 import re
@@ -17,6 +30,8 @@ _COMPARE_KW_RE = re.compile(r"(不同|区别|对比|比较|变化|差异|相比|
 
 @dataclass
 class VersionRef:
+    """培养方案版本解析结果，记录目标年级、来源优先级、跨版本对比及不可答/缺失原因。"""
+
     major: str
     grade: int | None
     doc_code: str | None = None
@@ -31,7 +46,7 @@ class VersionRef:
 
 
 class VersionResolver:
-    """Resolves target curriculum version from question, enrollment_ym, or session."""
+    """从问句、入学年月或会话上下文中解析目标培养方案版本。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -39,6 +54,7 @@ class VersionResolver:
     def available_versions(
         self, db: Session, major: str | None = None, *, include_unanswerable: bool = False
     ) -> list[dict[str, Any]]:
+        """查询已定稿（`final`）培养方案版本清单，按年级升序去重返回。"""
         target_major = major or self.settings.default_major
         q = db.query(Document).filter(
             Document.major == target_major,
@@ -64,7 +80,11 @@ class VersionResolver:
     def map_enrollment_ym_to_grade(
         self, db: Session, enrollment_ym: str, major: str
     ) -> tuple[int | None, str | None]:
-        """Map YYYY-MM dynamically via documents.effective_from_ym."""
+        """基于 `documents.effective_from_ym` 将入学年月 `YYYY-MM` 动态映射到对应培养方案版次。
+
+        采用区间向下取整语义：选择 `effective_from_ym <= 入学年月` 的最新生效版本；
+        若早于最早生效版本，则返回明确错误原因而非错误回落到未来版本。
+        """
         if not _YM_RE.match(enrollment_ym.strip()):
             return (None, f"入学年月格式错误: {enrollment_ym}")
         ym = enrollment_ym.strip()
@@ -96,6 +116,7 @@ class VersionResolver:
         request_grade: int | None = None,
         session_grade: int | None = None,
     ) -> VersionRef:
+        """按 6 级优先级解析目标培养方案版本（显式对比与问句年份优先于会话默认）。"""
         target_major = major or self.settings.default_major
         all_versions = self.available_versions(db, target_major, include_unanswerable=True)
         answerable_versions = [v for v in all_versions if v["is_answerable"] == 1]
@@ -104,7 +125,7 @@ class VersionResolver:
         ]
         by_grade = {v["grade"]: v for v in all_versions}
 
-        # Check cross-version comparison first (two distinct years + compare keyword)
+        # 优先检测跨版本对比意图：问句同时出现至少两个不同年份且含对比关键词
         years = []
         for m in _YEAR_RE.finditer(question or ""):
             y = int(m.group(1))
@@ -121,10 +142,10 @@ class VersionResolver:
                 available_grades=avail_grades,
             )
 
-        # Priority 1: explicit year in question
+        # 优先级 1：问句中显式提及单一年份
         if len(years) == 1:
             q_year = years[0]
-            # Check direct match or enrollment_ym-like mapping? If explicit year in question, match plan year directly
+            # 若存在同名版次则直接命中；否则若带“级”字（如“2023级”），按该年 9 月入学映射到当时生效方案
             if q_year in by_grade:
                 v = by_grade[q_year]
                 return VersionRef(
@@ -137,7 +158,6 @@ class VersionResolver:
                     source="question",
                     available_grades=avail_grades,
                 )
-            # If question mentions an enrollment cohort like "2023级", map to active version for 2023-09
             mapped_g, _ = self.map_enrollment_ym_to_grade(db, f"{q_year:04d}-09", target_major)
             if mapped_g is not None and mapped_g in by_grade and re.search(rf"{q_year}\s*级", question):
                 v = by_grade[mapped_g]
@@ -159,7 +179,7 @@ class VersionResolver:
                 available_grades=avail_grades,
             )
 
-        # Priority 2: explicit override
+        # 优先级 2：接口显式版本覆盖（version_override）
         if version_override is not None:
             if version_override in by_grade:
                 v = by_grade[version_override]
@@ -181,7 +201,7 @@ class VersionResolver:
                 available_grades=avail_grades,
             )
 
-        # Priority 3: enrollment_ym mapping
+        # 优先级 3：根据入学年月动态映射生效版次
         if enrollment_ym:
             mapped_g, err = self.map_enrollment_ym_to_grade(db, enrollment_ym, target_major)
             if mapped_g is not None and mapped_g in by_grade:
@@ -204,7 +224,7 @@ class VersionResolver:
                 available_grades=avail_grades,
             )
 
-        # Priority 4 & 5: request_grade or session_grade
+        # 优先级 4 & 5：请求级指定年级（request_grade）优先于会话级记忆（session_grade）
         for src_name, g_val in (("request", request_grade), ("session", session_grade)):
             if g_val is not None:
                 if g_val in by_grade:
@@ -227,7 +247,7 @@ class VersionResolver:
                     available_grades=avail_grades,
                 )
 
-        # Priority 6: latest answerable final version
+        # 优先级 6：兜底选用最新可答（is_answerable=1）的定稿方案
         if answerable_versions:
             v = answerable_versions[-1]
             return VersionRef(

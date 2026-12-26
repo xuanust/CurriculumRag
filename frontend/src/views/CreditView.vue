@@ -1,6 +1,13 @@
+<!--
+  学分归集分析视图
+  路由：`/credit`（需登录）
+  职责：支持教务网页分页粘贴去重累加或 Excel/CSV 上传导入成绩单，展示有效已修学分、加权 GPA、学分守恒对账（reconciliation）、通识分类与未通过课程、歧义/未匹配人工归集覆盖及选课池未修课程清单。
+  关联接口：`POST /api/credit/parse-paste`、`POST /api/credit/analyze`、`GET /api/credit/gap`、`GET /api/credit/latest`、`DELETE /api/credit/transcript`。
+  上下游依赖：依赖 `api/http.ts`、`stores/auth.ts` 与 `stores/student.ts`。
+-->
 <template>
   <div class="page-container">
-    <!-- Top Profile & Demo Toolbar -->
+    <!-- 顶部适用口径栏与示例/清空操作工具条 -->
     <el-card shadow="never" class="top-card">
       <div class="profile-bar">
         <div class="profile-controls">
@@ -58,7 +65,7 @@
       </div>
     </el-card>
 
-    <!-- Collection Tabs: Web Paste & File Upload -->
+    <!-- 第一步：成绩单采集页签（网页粘贴去重 / Excel/CSV 上传） -->
     <el-card shadow="never" style="margin-top: 14px">
       <template #header>
         <div class="card-header-flex">
@@ -172,9 +179,9 @@
       </el-tabs>
     </el-card>
 
-    <!-- Aggregation Results -->
+    <!-- 第二步：学分归集分析结果展示区 -->
     <template v-if="summary">
-      <!-- Mandatory Disclaimer Banner -->
+      <!-- 必显免责声明 -->
       <el-alert
         type="info"
         show-icon
@@ -183,7 +190,7 @@
         :title="summary.disclaimer"
       />
 
-      <!-- Warnings -->
+      <!-- 后端归集告警信息 -->
       <el-alert
         v-for="(w, idx) in summary.warnings"
         :key="idx"
@@ -194,7 +201,7 @@
         :title="w"
       />
 
-      <!-- Reconciliation & Totals Cards -->
+      <!-- 核心指标与分项学分守恒对账卡片 -->
       <el-row :gutter="14" style="margin-top: 14px">
         <el-col :xs="24" :md="6">
           <el-card shadow="never" class="metric-card">
@@ -256,7 +263,7 @@
         </el-col>
       </el-row>
 
-      <!-- Gen-Ed Passed Categories & Failed Courses -->
+      <!-- 通识已通过类别与未通过/待重修课程明细 -->
       <el-row
         v-if="(summary.gen_ed_breakdown?.length || 0) > 0 || (summary.failed_courses?.length || 0) > 0"
         :gutter="14"
@@ -300,7 +307,7 @@
         </el-col>
       </el-row>
 
-      <!-- Ambiguous & Unmatched Manual Override Section -->
+      <!-- 多模块歧义与未匹配课程人工指定归集面板 -->
       <el-card
         v-if="pendingOverrideRows.length > 0"
         shadow="never"
@@ -351,7 +358,7 @@
         </el-table>
       </el-card>
 
-      <!-- Module Credit Summary Table -->
+      <!-- 模块学分汇总与选课池缺口对照主表 -->
       <el-card shadow="never" style="margin-top: 14px">
         <template #header>
           <div class="card-header-flex">
@@ -435,7 +442,7 @@
       </el-card>
     </template>
 
-    <!-- Gap Courses Dialog -->
+    <!-- 选课池未修课程清单弹窗 -->
     <el-dialog v-model="gapDialogVisible" title="模块选课池未见修读课程清单" width="720px">
       <div v-if="gapLoading">
         <el-skeleton :rows="5" animated />
@@ -490,10 +497,12 @@ const router = useRouter()
 const authStore = useAuthStore()
 const studentStore = useStudentStore()
 
+// 进入页面时向服务端同步当前账号最新成绩记录
 onMounted(async () => {
   await studentStore.loadServerCredit()
 })
 
+// 采集表单、解析/分析状态及未修课程清单弹窗状态
 const inputTab = ref<'paste' | 'file'>('paste')
 const pasteText = ref('')
 const parsingPaste = ref(false)
@@ -505,11 +514,13 @@ const gapDialogVisible = ref(false)
 const gapLoading = ref(false)
 const gapData = ref<GapReportResponse | null>(null)
 
+// 当全部模块均无基线建档时隐藏「要求学分 / 数值差值」列以保持口径严谨
 const summary = computed(() => studentStore.creditSummary)
 const allBaselineMissing = computed(
   () => !!summary.value && summary.value.modules.length > 0 && summary.value.modules.every((m) => m.baseline_status === 'missing'),
 )
 
+// 人工归集下拉框兜底模块名清单
 const DEFAULT_MODULES = [
   '通识教育课',
   '学科基础课',
@@ -520,6 +531,7 @@ const DEFAULT_MODULES = [
   '创新创业实践',
 ]
 
+/** 待人工确认模块归属的表格行视图模型 */
 interface PendingOverrideRow {
   overrideKey: string
   kind: 'ambiguous' | 'unmatched'
@@ -531,6 +543,7 @@ interface PendingOverrideRow {
   candidates: string[]
 }
 
+// 汇总歧义与未匹配课程为统一的人工归集确认列表
 const pendingOverrideRows = computed<PendingOverrideRow[]>(() => {
   if (!summary.value) return []
   const list: PendingOverrideRow[] = []
@@ -563,11 +576,13 @@ const pendingOverrideRows = computed<PendingOverrideRow[]>(() => {
   return list
 })
 
+/** 合并候选模块、当前方案已有模块及默认模块作为下拉选项 */
 function getOverrideOptions(cands: string[]): string[] {
   const existingMods = (summary.value?.modules || []).map((m) => m.module_code)
   return Array.from(new Set([...cands, ...existingMods, ...DEFAULT_MODULES]))
 }
 
+/** 切换专业后同步口径并自动重算已有成绩 */
 async function onMajorChange(val: string) {
   await studentStore.createSessionForProfile(val, studentStore.enrollmentYm)
   if (studentStore.transcriptRows.length > 0) {
@@ -575,6 +590,7 @@ async function onMajorChange(val: string) {
   }
 }
 
+/** 切换入学年月后同步口径并自动重算已有成绩 */
 async function onYmChange(val: string | null) {
   if (!val) return
   await studentStore.createSessionForProfile(studentStore.major, val)
@@ -583,6 +599,7 @@ async function onYmChange(val: string | null) {
   }
 }
 
+/** 调用后端粘贴解析接口，支持 HTML 表格或纯文本并自动与已有课程去重累加 */
 async function submitPastePayload(html: string | null, text: string) {
   if (!html && !text.trim()) return
   parsingPaste.value = true
@@ -615,6 +632,7 @@ async function submitPastePayload(html: string | null, text: string) {
   }
 }
 
+/** 捕获粘贴事件：优先提取教务网页 HTML 表格，纯文本则延迟读取文本框后解析 */
 async function handlePaste(ev: ClipboardEvent) {
   const html = ev.clipboardData?.getData('text/html') || ''
   const text = ev.clipboardData?.getData('text/plain') || ''
@@ -623,23 +641,26 @@ async function handlePaste(ev: ClipboardEvent) {
     pasteText.value = text || '（已捕获教务网页 HTML 表格并提交解析）'
     await submitPastePayload(html, text)
   } else if (text.trim()) {
-    // Allow paste into textarea, then parse
+    // 放行默认粘贴写入文本框后再触发纯文本解析
     setTimeout(() => {
       submitPastePayload(null, pasteText.value)
     }, 50)
   }
 }
 
+/** 手动触发文本框内容解析并追加到暂存课程列表 */
 async function manualParseText() {
   await submitPastePayload(null, pasteText.value)
 }
 
+/** 删除指定序号的暂存课程行 */
 function removeRow(idx: number) {
   const copy = [...studentStore.transcriptRows]
   copy.splice(idx, 1)
   studentStore.transcriptRows = copy
 }
 
+/** 将暂存课程行与手动归集覆盖提交后端执行学分汇总与对账 */
 async function analyzeCurrentRows() {
   if (studentStore.transcriptRows.length === 0) return
   if (studentStore.versionMissingError) {
@@ -668,15 +689,18 @@ async function analyzeCurrentRows() {
   }
 }
 
+/** 携带当前学分汇总上下文跳转至智能问答页 */
 function goAskWithTranscript() {
   studentStore.attachCreditToChat = true
   router.push('/')
 }
 
+/** 应用人工归集覆盖并重新执行分析 */
 async function applyManualOverrides() {
   await analyzeCurrentRows()
 }
 
+/** 校验并上传 `.xlsx` / `.csv` 成绩单文件（拦截 PDF/Word） */
 async function handleFileSelect(uploadFile: UploadFile) {
   const raw = uploadFile.raw
   if (!raw) return
@@ -712,6 +736,7 @@ async function handleFileSelect(uploadFile: UploadFile) {
   }
 }
 
+/** 载入内置演示成绩单（覆盖重修、不及格及未匹配场景）并立即分析 */
 async function loadDemoTranscript() {
   const sampleRows: PasteTranscriptRow[] = [
     {
@@ -801,6 +826,7 @@ async function loadDemoTranscript() {
   await analyzeCurrentRows()
 }
 
+/** 清空当前账号在服务端与本地的成绩单记录与暂存提示 */
 async function clearTranscript() {
   await studentStore.clearCreditOnly()
   pasteText.value = ''
@@ -809,6 +835,7 @@ async function clearTranscript() {
   ElMessage.info('已清空当前账号的成绩记录')
 }
 
+/** 打开并拉取指定模块选课池中尚未修读的课程清单 */
 async function openGapModal(moduleCode: string) {
   gapDialogVisible.value = true
   gapLoading.value = true
@@ -831,6 +858,7 @@ async function openGapModal(moduleCode: string) {
 </script>
 
 <style scoped>
+/* 顶栏口径条、守恒对账指标卡与缺口差值语义色样式 */
 .profile-bar {
   display: flex;
   justify-content: space-between;

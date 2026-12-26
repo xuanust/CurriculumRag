@@ -1,6 +1,14 @@
+<!--
+  账号注册视图
+  路由：`/register`（公开页面，隐藏顶栏）
+  职责：支持注册普通用户（可选默认专业与入学年月）或管理员（必填主管理员注册密钥），提供实时密码强度校验，并通过 RSA-OAEP 密文提交。
+  关联接口：`GET /api/auth/public-key`、`POST /api/auth/register`。
+  上下游依赖：依赖 `stores/auth.ts`、`stores/admin.ts` 与 `stores/student.ts`。
+-->
 <template>
   <div class="auth-page">
     <div class="register-card">
+      <!-- 顶部标题与密文提交徽标 -->
       <div class="card-head">
         <div class="head-left">
           <span class="brand-badge">CRAG</span>
@@ -15,7 +23,7 @@
         </span>
       </div>
 
-      <!-- Role Selection -->
+      <!-- 账号角色选择卡片（普通用户 / 管理员） -->
       <div class="role-grid">
         <button
           type="button"
@@ -84,7 +92,7 @@
           </el-form-item>
         </div>
 
-        <!-- Live Password Strength Checklist -->
+        <!-- 实时密码强度校验清单 -->
         <div class="strength-bar">
           <span class="chk-item" :class="{ ok: pwdChecks.length }">
             <el-icon><CircleCheck v-if="pwdChecks.length" /><CircleClose v-else /></el-icon>
@@ -100,7 +108,7 @@
           </span>
         </div>
 
-        <!-- Student Optional Defaults -->
+        <!-- 普通用户可选默认学习口径配置 -->
         <div v-if="form.role === 'user'" class="section-box">
           <div class="section-title">学习口径默认值（可选，注册后可随时修改）</div>
           <div class="two-col">
@@ -135,7 +143,7 @@
           </div>
         </div>
 
-        <!-- Admin Required Master Key -->
+        <!-- 管理员必填主管理员注册密钥 -->
         <div v-else class="section-box admin-key-box">
           <div class="section-title">主管理员授权校验（必填）</div>
           <el-form-item label="主管理员密钥" prop="adminKey">
@@ -199,6 +207,7 @@ const authStore = useAuthStore()
 const adminStore = useAdminStore()
 const studentStore = useStudentStore()
 
+// 表单引用、提交状态与密码实时规则检查结果
 const formRef = ref<FormInstance>()
 const submitting = ref(false)
 const errorMsg = ref('')
@@ -221,12 +230,14 @@ const pwdChecks = computed(() => ({
   digit: /[0-9]/.test(form.password),
 }))
 
+/** 切换注册角色并清除管理员密钥字段的旧校验错误 */
 function switchRole(role: 'user' | 'admin') {
   form.role = role
   errorMsg.value = ''
   formRef.value?.clearValidate('adminKey')
 }
 
+// 注册表单校验规则（用户名格式、密码强度、确认密码一致性、管理员密钥必填）
 const rules: FormRules = {
   username: [
     { required: true, message: '请输入用户名', trigger: 'blur' },
@@ -276,6 +287,7 @@ const rules: FormRules = {
   ],
 }
 
+/** 校验并加密提交注册请求，成功后自动登录并同步学生端默认口径 */
 async function handleSubmit() {
   if (!formRef.value) return
   const valid = await formRef.value.validate().catch(() => false)
@@ -315,6 +327,7 @@ async function handleSubmit() {
 </script>
 
 <style scoped>
+/* 注册卡片、角色选择网格、密码强度条及移动端适配样式 */
 .auth-page {
   min-height: 100vh;
   display: flex;

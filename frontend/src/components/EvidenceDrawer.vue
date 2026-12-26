@@ -1,4 +1,11 @@
+<!--
+  原文证据定位抽屉组件
+  职责：展示问答引用切片的所属文档、页码、表格行号及小计行警示，支持「结构化上下文定位」（父表格高亮目标行 / 父段落高亮匹配片段）与「原 PDF 页对照」双视图。
+  关联接口：`GET /api/chunks/{id}/context`、`GET /api/documents/{doc_code}/file?token=...`。
+  上下游依赖：被 `views/ChatView.vue` 引用；依赖 `api/http.ts`、`stores/auth.ts` 与 `types/api.ts`。
+-->
 <template>
+  <!-- 右侧滑出式原文定位抽屉 -->
   <el-drawer
     :model-value="visible"
     title="原文证据定位抽屉"
@@ -14,7 +21,9 @@
       <el-alert type="error" :title="errorMsg" :closable="false" show-icon />
     </div>
 
+    <!-- 加载成功：元数据卡片 + 结构化/PDF 双标签页 -->
     <div v-else-if="ctx" class="drawer-body">
+      <!-- 切片所属文档、路径、页码及小计行风险警示 -->
       <div class="meta-card">
         <div class="meta-title">
           <el-tag size="small" type="primary">{{ ctx.chunk.doc_code }}</el-tag>
@@ -31,6 +40,7 @@
         </div>
       </div>
 
+      <!-- 结构化上下文定位 / 原 PDF 页对照切换 -->
       <el-tabs v-model="activeTab" class="drawer-tabs">
         <el-tab-pane label="结构化上下文定位" name="structured">
           <div class="chunk-highlight-box">
@@ -124,11 +134,13 @@ const emit = defineEmits<{
   (e: 'update:visible', val: boolean): void
 }>()
 
+// 抽屉开关、错误信息、切片上下文数据与当前视图页签
 const loading = ref(false)
 const errorMsg = ref('')
 const ctx = ref<ChunkContextResponse | null>(null)
 const activeTab = ref<'structured' | 'pdf'>('structured')
 
+// 抽屉打开或目标切片 ID 变化时拉取原文上下文并重置至结构化视图
 watch(
   () => [props.visible, props.chunkId] as const,
   async ([vis, cid]) => {
@@ -148,6 +160,7 @@ watch(
   { immediate: true },
 )
 
+/** 构造带 JWT 参数与页码锚点的原 PDF 预览地址 */
 const pdfUrl = computed(() => {
   if (!ctx.value) return ''
   const code = encodeURIComponent(ctx.value.chunk.doc_code)
@@ -155,6 +168,7 @@ const pdfUrl = computed(() => {
   return `/api/documents/${code}/file?token=${tok}#page=${ctx.value.chunk.page_no || 1}`
 })
 
+/** HTML 转义，防止渲染父段落文本时触发 XSS */
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -164,6 +178,7 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;')
 }
 
+/** 按后端返回的字符区间高亮父块正文中的命中片段 */
 const highlightedProseHtml = computed(() => {
   if (!ctx.value) return ''
   const plain = ctx.value.block.text_plain || ''
@@ -179,6 +194,7 @@ const highlightedProseHtml = computed(() => {
 </script>
 
 <style scoped>
+/* 证据元数据卡片、父表格高亮行及 PDF 内嵌预览样式 */
 .meta-card {
   background: #f8fafc;
   border: 1px solid #e2e8f0;

@@ -1,4 +1,18 @@
-"""Chat and session endpoints (§5.3.1–5.3.3)."""
+"""对话会话管理与流式问答 SSE 接口（§5.3.1–5.3.3）。
+
+职责：
+- 提供当前用户会话列表、创建（支持 `enrollment_ym` 映射培养方案版本）、历史详情查询与删除；
+- 校验会话归属权（防止越权读取/删除/续聊他人会话）；
+- `POST /api/chat/query` 返回 `text/event-stream`，并将 `student_hash` 强制绑定至当前登录用户。
+
+输入/输出：
+- 输入：会话参数或 `ChatQueryRequest` 提问请求体及 JWT 鉴权用户；
+- 输出：会话 CRUD 响应模型或 SSE 流（`meta` / `delta` / `verify` / `citations` / `refusal` / `done`）。
+
+上下游调用关系：
+- 上游：`app.main` 挂载于 `/api/chat`，前端对话工作台调用；
+- 下游：调用 `VersionResolver` 与 `ServiceRegistry.pipeline`（`ChatPipeline` + `SessionManager`）。
+"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
@@ -30,6 +44,7 @@ def list_sessions(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> list[SessionListItem]:
+    """列出当前登录用户自己的全部历史会话摘要。"""
     items = reg.pipeline.sessions.list_user_sessions(db, current_user.id)
     return [SessionListItem(**item) for item in items]
 
@@ -41,6 +56,7 @@ def create_session(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> CreateSessionResponse:
+    """创建新会话；若提供 `enrollment_ym` 则自动映射至适用培养方案年级，否则默认最新版本。"""
     vr = VersionResolver()
     versions = vr.available_versions(db, req.major, include_unanswerable=False)
     avail_grades = [v["grade"] for v in versions]
@@ -94,6 +110,7 @@ def get_session_detail(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> SessionDetailResponse:
+    """获取指定会话的元信息与全部历史消息（校验会话归属当前用户）。"""
     sess = reg.pipeline.sessions.get_by_key(db, key)
     if not sess:
         raise AppError(
@@ -125,6 +142,7 @@ def delete_session(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, str]:
+    """删除当前用户拥有的指定会话及其级联消息。"""
     sess = reg.pipeline.sessions.get_by_key(db, key)
     if not sess:
         raise AppError(
@@ -149,6 +167,7 @@ async def chat_query(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> StreamingResponse:
+    """执行流式 RAG 问答，以 SSE 实时推送元数据、答案分片、核验结果与引用卡片。"""
     if req.session_key:
         sess = reg.pipeline.sessions.get_by_key(db, req.session_key)
         if sess is not None and sess.user_id != current_user.id:
@@ -157,6 +176,7 @@ async def chat_query(
                 message="无权访问该会话",
                 status_code=403,
             )
+    # 安全隔离：若前端勾选携带个人学分上下文，后端强制重写 student_hash 为当前用户 ID，忽略客户端伪造值
     if req.options.student_hash:
         req.options.student_hash = f"uid_{current_user.id}"
     return StreamingResponse(
@@ -164,6 +184,7 @@ async def chat_query(
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
+            # 禁用 Nginx 等反向代理缓冲，保证 SSE token 实时推送到浏览器
             "X-Accel-Buffering": "no",
         },
     )

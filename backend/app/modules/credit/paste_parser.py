@@ -1,4 +1,9 @@
-"""Web copy-paste transcript parser (HTML <table> priority + plain-text state machine)."""
+"""教务网页复制粘贴成绩单解析器：HTML `<table>` 优先 + 纯文本/TSV 锚点状态机兜底。
+
+输入：剪贴板 HTML 字符串、纯文本及可选的已有成绩行（用于分页粘贴增量合并去重）。
+输出：`ParsePasteResponse`（合并去重后的行、新增/跳过计数、被拦截的残缺行与警告）。
+上下游：由学分粘贴解析路由调用，输出经用户确认后交由 `CreditAggregator.import_transcript` 入库。
+"""
 from __future__ import annotations
 
 import re
@@ -48,7 +53,7 @@ _DEPT_HINTS = ("学院", "部", "中心", "处", "室", "系", "馆")
 
 
 class _TableHTMLParser(HTMLParser):
-    """Stdlib HTML parser extracting <table><tr><th>/<td> cells cleanly."""
+    """基于标准库 `HTMLParser` 提取网页剪贴板中的 `<table><tr><th>/<td>` 二维文本矩阵。"""
 
     def __init__(self) -> None:
         super().__init__()
@@ -102,6 +107,7 @@ def _to_float(val: str | None) -> float | None:
 
 
 def _row_dedup_key(r: PasteTranscriptRow) -> tuple[str, str, str]:
+    """生成分页粘贴增量去重键：`(课程编码或课程名, 学期, 考试性质)`。"""
     code = (r.course_code or r.course_name).strip().upper()
     sem = (r.semester or "").strip()
     nat = (r.exam_nature or "正常考试").strip()
@@ -111,12 +117,13 @@ def _row_dedup_key(r: PasteTranscriptRow) -> tuple[str, str, str]:
 def _parse_html_tables(
     html: str,
 ) -> tuple[list[PasteTranscriptRow], list[IncompleteRowWarning]]:
+    """解析 HTML 中行数最多的 `<table>`，拦截缺少学分或属性/性质均为空的残缺行。"""
     parser = _TableHTMLParser()
     parser.feed(html)
     if not parser.tables:
         return ([], [])
 
-    # Pick largest table
+    # 选择行数最多的主表格，跳过导航/布局用小表格
     table = max(parser.tables, key=len)
     if len(table) < 2:
         return ([], [])
@@ -220,7 +227,7 @@ def _parse_html_tables(
 
 
 def _strip_repeated_headers(lines: list[str]) -> list[str]:
-    """Remove repeated page-break header runs (4+ consecutive header token lines)."""
+    """剥离分页复制产生的重复表头段（连续 4 行及以上命中已知表头列名）。"""
     out: list[str] = []
     i = 0
     while i < len(lines):
@@ -239,12 +246,12 @@ def _strip_repeated_headers(lines: list[str]) -> list[str]:
 def _parse_text_state_machine(
     text: str,
 ) -> tuple[list[PasteTranscriptRow], list[IncompleteRowWarning]]:
-    """Anchor-based plain-text state machine supporting line-per-cell & TSV clipboard text."""
+    """基于锚点的纯文本状态机，同时兼容 TSV 制表符行与逐行单元格粘贴文本。"""
     raw_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not raw_lines:
         return ([], [])
 
-    # Check TSV mode first (tab-separated rows from clipboard)
+    # 优先识别 TSV 剪贴板格式：包装为 <table> 后直接复用 HTML 表格解析器
     tsv_lines = [ln for ln in raw_lines if "\t" in ln]
     if len(tsv_lines) >= 2 and any("课程" in ln for ln in tsv_lines[:2]):
         html_rows = "<tr>" + "</tr><tr>".join(
@@ -254,7 +261,7 @@ def _parse_text_state_machine(
 
     lines = _strip_repeated_headers(raw_lines)
 
-    # Line-per-cell anchor state machine: anchor is (seq_digits, semester, course_code)
+    # 逐行单元格锚点状态机：以连续三行 `(序号≤500, 开课学期, 课程编码)` 作为新课程块起点
     blocks: list[list[str]] = []
     i = 0
     while i < len(lines):
@@ -314,7 +321,7 @@ def _parse_text_state_machine(
             department = tail[0]
             consumed.add(0)
 
-        # Claim tail categorical fields by dictionary/regex
+        # 按词典与正则认领尾部分类字段（课程属性/考核方式/考试性质/补重学期/课程性质）
         nature_idx: int | None = None
         for idx, tok in enumerate(tail):
             if idx in consumed:
@@ -344,7 +351,7 @@ def _parse_text_state_machine(
                 nature_idx = idx
                 consumed.add(idx)
 
-        # Extract numeric tokens & optional non-numeric score / gen_ed category
+        # 收集剩余数值 token，以及可选的非数值等级成绩（须位于课程性质之前）与通选课类别
         nums_rem: list[str] = []
         for idx, tok in enumerate(tail):
             if idx in consumed:
@@ -361,7 +368,7 @@ def _parse_text_state_machine(
                 gen_ed = tok
 
         if score_raw is not None:
-            # Non-numeric grade (e.g. P, C, 优) -> remaining numbers are [credit, hours, grade_point]
+            # 非数值成绩（如 P/C/优）已认领，剩余数字按 [学分, 学时, 绩点] 顺序分配
             if len(nums_rem) >= 1:
                 credit = float(nums_rem[0])
             if len(nums_rem) >= 2:
@@ -376,7 +383,7 @@ def _parse_text_state_machine(
                     float(nums_rem[2]),
                     float(nums_rem[3]),
                 )
-                # Distinguish [score, credit, hours, gp] vs [credit, hours, score, gp]
+                # 通过量级启发式区分教务列序：[学分≤12, 学时>12, 成绩, 绩点] vs [成绩, 学分, 学时, 绩点]
                 if v1 > 12.0 and v0 <= 12.0:
                     credit, hours = v0, v1
                     score_raw, score_num = nums_rem[2], v2
@@ -387,7 +394,7 @@ def _parse_text_state_machine(
             elif len(nums_rem) == 3:
                 v0, v1, v2 = float(nums_rem[0]), float(nums_rem[1]), float(nums_rem[2])
                 if not course_attr and not course_nature:
-                    # Page-break truncated row missing gp/attr/nature -> reject cleanly below
+                    # 跨页截断行缺课程属性与性质，仅暂填学分并在下方统一拦截入 incomplete
                     credit = float(nums_rem[1])
                 elif v0 > 12.0 and v1 <= 12.0:
                     score_raw, score_num = nums_rem[0], v0
@@ -445,7 +452,7 @@ def parse_paste_transcript(
     text: str = "",
     existing_rows: list[PasteTranscriptRow] | None = None,
 ) -> ParsePasteResponse:
-    """Parse pasted transcript (HTML <table> priority + text state machine fallback) & dedup."""
+    """解析剪贴板成绩单（HTML `<table>` 优先，纯文本状态机兜底），并与已有行增量去重合并。"""
     rows: list[PasteTranscriptRow] = []
     incomplete: list[IncompleteRowWarning] = []
 

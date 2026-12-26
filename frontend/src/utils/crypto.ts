@@ -1,6 +1,13 @@
+/**
+ * 前端 RSA-OAEP-SHA256 传输加密工具
+ * - 职责：获取并缓存后端 SPKI 公钥，基于 Web Crypto API 对敏感字段（密码、管理员注册密钥）加密为 Base64，并在 `AUTH_KEY_EXPIRED` 时自动刷新公钥重试一次。
+ * - 关联接口：`GET /api/auth/public-key`。
+ * - 上下游依赖：依赖 `api/http.ts` 与 `types/api.ts`；供 `stores/auth.ts` 与 `views/AdminUsersView.vue` 调用。
+ */
 import { ApiError, apiFetch } from '@/api/http'
 import type { PublicKeyResponse } from '@/types/api'
 
+/** 内存缓存的公钥对象及其标识 ID */
 interface CachedPublicKey {
   keyId: string
   cryptoKey: CryptoKey
@@ -8,6 +15,7 @@ interface CachedPublicKey {
 
 let cachedKey: CachedPublicKey | null = null
 
+/** 将 PEM 格式 SPKI 公钥字符串解码为二进制 ArrayBuffer */
 function pemToArrayBuffer(pem: string): ArrayBuffer {
   const b64 = pem
     .replace(/-----BEGIN PUBLIC KEY-----/g, '')
@@ -21,6 +29,7 @@ function pemToArrayBuffer(pem: string): ArrayBuffer {
   return bytes.buffer
 }
 
+/** 将加密后的字节缓冲编码为 Base64 字符串 */
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf)
   let binary = ''
@@ -30,6 +39,7 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary)
 }
 
+/** 获取并导入后端 RSA-OAEP-SHA256 公钥（默认复用内存缓存） */
 export async function fetchPublicKey(forceRefresh = false): Promise<CachedPublicKey> {
   if (!window.crypto?.subtle) {
     throw new Error(
@@ -53,6 +63,7 @@ export async function fetchPublicKey(forceRefresh = false): Promise<CachedPublic
   return cachedKey
 }
 
+/** 使用后端公钥批量加密指定明文字段字典 */
 export async function encryptFields(
   fields: Record<string, string>,
   forceRefresh = false,
@@ -71,6 +82,7 @@ export async function encryptFields(
   return { keyId, encrypted }
 }
 
+/** 执行带加密载荷的请求；若后端返回公钥过期（AUTH_KEY_EXPIRED）则强刷公钥并自动重试一次 */
 export async function withEncryptedPayload<T>(
   fields: Record<string, string>,
   submitFn: (keyId: string, encrypted: Record<string, string>) => Promise<T>,

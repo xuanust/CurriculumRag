@@ -1,3 +1,9 @@
+/**
+ * 学生端学习口径、会话与成绩单状态 Store（Pinia）
+ * - 职责：按用户 ID 隔离缓存与同步专业、入学年月映射版本、历史会话列表、已导入成绩单、手动归集覆盖及学分分析结果；提供一键清除隐私数据能力。
+ * - 关联接口：`/api/documents`、`/api/chat/sessions`、`/api/credit/latest`、`/api/credit/transcript`。
+ * - 上下游依赖：依赖 `api/http.ts` 与 `types/api.ts`；由 `App.vue` 绑定登录用户，供 `ChatView.vue`、`CreditView.vue`、`UserProfileDialog.vue` 共享。
+ */
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { apiFetch } from '@/api/http'
@@ -12,6 +18,7 @@ import type {
   VersionRuleItem,
 } from '@/types/api'
 
+/** 前端展示与切换使用的会话摘要项 */
 export interface LocalSessionItem {
   sessionKey: string
   major: string
@@ -21,8 +28,10 @@ export interface LocalSessionItem {
   createdAt: string
 }
 
+// 按用户 ID 分槽的本地缓存键，防止多账号切换串数据
 const storageKey = (uid: number) => `crag_student_state_v3_u${uid}`
 
+/** 持久化至 localStorage 的学生端状态快照结构 */
 interface PersistedStudentState {
   major: string
   enrollmentYm: string
@@ -37,6 +46,7 @@ interface PersistedStudentState {
   attachCreditToChat: boolean
 }
 
+/** 读取指定用户的本地状态缓存，解析失败时返回空对象 */
 function loadUserCache(uid: number): Partial<PersistedStudentState> {
   try {
     const raw = localStorage.getItem(storageKey(uid))
@@ -46,10 +56,13 @@ function loadUserCache(uid: number): Partial<PersistedStudentState> {
   }
 }
 
+/** 学生端问答与学分分析共享 Store */
 export const useStudentStore = defineStore('student', () => {
+  /** 当前绑定的登录用户 ID 与传给后端的隔离标识 `uid_<id>` */
   const boundUserId = ref<number | null>(null)
   const studentHash = ref<string>('')
 
+  // 培养方案适用口径状态（专业 + 入学年月自动映射方案版本）
   const major = ref<string>('软件工程')
   const enrollmentYm = ref<string>('2024-09')
   const resolvedGrade = ref<number | null>(2024)
@@ -57,15 +70,18 @@ export const useStudentStore = defineStore('student', () => {
   const versionRules = ref<VersionRuleItem[]>([])
   const availableMajors = ref<string[]>(['软件工程'])
 
+  // 成绩单导入、人工归集覆盖及汇总结果
   const transcriptRows = ref<PasteTranscriptRow[]>([])
   const manualOverrides = ref<Record<string, string>>({})
   const creditSummary = ref<CreditAnalyzeResponse | null>(null)
 
+  // 会话列表、当前会话与提问携带成绩上下文开关
   const sessions = ref<LocalSessionItem[]>([])
   const activeSessionKey = ref<string | null>(null)
   const attachCreditToChat = ref<boolean>(true)
   const versionMissingError = ref<string | null>(null)
 
+  /** 将当前用户学生端状态写入 localStorage（会话最多保留 30 条） */
   function persist() {
     if (boundUserId.value === null) return
     const payload: PersistedStudentState = {
@@ -84,6 +100,7 @@ export const useStudentStore = defineStore('student', () => {
     localStorage.setItem(storageKey(boundUserId.value), JSON.stringify(payload))
   }
 
+  /** 深度监听关键状态变更并自动持久化到当前用户命名空间 */
   watch(
     [
       major,
@@ -102,6 +119,7 @@ export const useStudentStore = defineStore('student', () => {
     { deep: true },
   )
 
+  /** 登出或切换账号前清空内存中的学生端状态 */
   function resetInMemoryState() {
     boundUserId.value = null
     studentHash.value = ''
@@ -119,6 +137,7 @@ export const useStudentStore = defineStore('student', () => {
     versionMissingError.value = null
   }
 
+  /** 从在线文档列表提取可用专业集合 */
   async function refreshAvailableMajors() {
     try {
       const docs = await apiFetch<DocumentSummary[]>('/api/documents')
@@ -130,10 +149,11 @@ export const useStudentStore = defineStore('student', () => {
         }
       }
     } catch {
-      // keep fallback
+      // 拉取失败时保留当前兜底专业列表
     }
   }
 
+  /** 拉取服务端保存的当前账号历史会话列表并修正当前选中会话 */
   async function loadServerSessions() {
     if (boundUserId.value === null) return
     try {
@@ -155,10 +175,11 @@ export const useStudentStore = defineStore('student', () => {
         activeSessionKey.value = sessions.value[0].sessionKey
       }
     } catch {
-      // preserve current state on transient failure
+      // 瞬时网络失败时保留现有会话状态
     }
   }
 
+  /** 拉取服务端最近一次保存的成绩单与学分汇总结果 */
   async function loadServerCredit() {
     if (boundUserId.value === null) return
     try {
@@ -170,10 +191,11 @@ export const useStudentStore = defineStore('student', () => {
         creditSummary.value = null
       }
     } catch {
-      // preserve current state on transient failure
+      // 瞬时网络失败时保留现有成绩单状态
     }
   }
 
+  /** 绑定指定登录用户：先恢复本地缓存，再并发向服务端同步最新专业、会话与成绩数据 */
   async function bindToUser(user: UserProfile) {
     if (boundUserId.value === user.id) {
       return
@@ -205,6 +227,7 @@ export const useStudentStore = defineStore('student', () => {
     await Promise.all([refreshAvailableMajors(), loadServerSessions(), loadServerCredit()])
   }
 
+  /** 按专业与入学年月创建新会话，并同步后端解析出的适用培养方案版本 */
   async function createSessionForProfile(
     targetMajor = major.value,
     targetYm = enrollmentYm.value,
@@ -249,12 +272,14 @@ export const useStudentStore = defineStore('student', () => {
     }
   }
 
+  /** 确保当前存在激活会话，无会话时按当前口径自动新建 */
   async function ensureActiveSession() {
     if (!activeSessionKey.value) {
       await createSessionForProfile(major.value, enrollmentYm.value)
     }
   }
 
+  /** 首问发送后将默认版本标题替换为问题摘要 */
   function updateSessionTitle(sessionKey: string, firstQuestion: string) {
     const idx = sessions.value.findIndex((s) => s.sessionKey === sessionKey)
     if (idx >= 0) {
@@ -269,13 +294,14 @@ export const useStudentStore = defineStore('student', () => {
     }
   }
 
+  /** 删除服务端与本地指定会话，必要时回退选中首条剩余会话 */
   async function removeSession(sessionKey: string) {
     try {
       await apiFetch(`/api/chat/sessions/${encodeURIComponent(sessionKey)}`, {
         method: 'DELETE',
       })
     } catch {
-      // proceed removing local reference if already gone
+      // 服务端记录可能已不存在，继续移除本地引用
     }
     sessions.value = sessions.value.filter((s) => s.sessionKey !== sessionKey)
     if (activeSessionKey.value === sessionKey) {
@@ -283,17 +309,19 @@ export const useStudentStore = defineStore('student', () => {
     }
   }
 
+  /** 仅清空当前账号成绩单、手动归集覆盖与分析摘要 */
   async function clearCreditOnly() {
     try {
       await apiFetch('/api/credit/transcript', { method: 'DELETE' })
     } catch {
-      // ignore transient error
+      // 忽略瞬时请求异常，仍清空前端暂存
     }
     transcriptRows.value = []
     manualOverrides.value = {}
     creditSummary.value = null
   }
 
+  /** 一键清除当前账号全部隐私数据（服务端与本地的成绩记录、所有会话），并新建空白会话 */
   async function wipeLocalPrivacyData() {
     const keysToDelete = sessions.value.map((s) => s.sessionKey)
     await Promise.allSettled([

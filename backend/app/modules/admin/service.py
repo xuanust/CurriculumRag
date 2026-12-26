@@ -1,4 +1,9 @@
-"""DocumentAdmin service: upload, serial-locked parse/rebuild, online table editor, baselines (§4.1)."""
+"""文档管理后台服务：上传登记去重、串行加锁解析/重建、在线表格编辑（增量重切重嵌）与基线 CRUD（§4.1）。
+
+输入：上传文件字节流、本地路径、表格编辑请求体 `TableBlockEditRequest` 及基线 `BaselineInput`。
+输出：文档登记状态、异步任务句柄 `TaskRecord`、解析/嵌入统计与 `CurriculumBaseline` 记录。
+上下游：由管理端 API 与 CLI `ingest` 调用；依赖 `Parser`、`Chunker`、`EmbedProvider`、`IndexManager` 及多张知识库 ORM 表。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -60,6 +65,7 @@ class TaskRecord:
 def infer_doc_meta_from_filename(
     filename: str, default_major: str
 ) -> dict[str, Any]:
+    """从标准命名（`MAJOR-GRADE-TYPE-vN`）或旧命名（`MAJOR-TYPE-GRADE`）文件名推断文档元数据。"""
     stem = Path(filename).stem
     m = _STD_FILENAME_RE.match(stem)
     if m:
@@ -90,7 +96,7 @@ def infer_doc_meta_from_filename(
 
 
 class DocumentAdminService:
-    """Manages document lifecycle, parsing locks, incremental block edits, and baselines."""
+    """管理培养方案文档全生命周期，通过 `asyncio.Lock` 串行保护解析与索引重建任务。"""
 
     def __init__(
         self,
@@ -104,10 +110,12 @@ class DocumentAdminService:
         self.index_manager = index_manager or get_index_manager()
         self.parser = Parser()
         self.chunker = Chunker()
+        # 串行互斥锁：防止并发解析或全量重建造成 SQLite 写冲突与索引状态撕裂
         self._op_lock = asyncio.Lock()
         self._tasks: dict[str, TaskRecord] = {}
 
     def get_task(self, task_id: str) -> TaskRecord | None:
+        """按任务 ID 查询内存中的异步解析/重建任务进度与结果。"""
         return self._tasks.get(task_id)
 
     def upload_document(
@@ -129,6 +137,7 @@ class DocumentAdminService:
         is_answerable: int = 1,
         force_new: bool = False,
     ) -> dict[str, Any]:
+        """校验格式/大小并基于文件 SHA-256 幂等去重后登记上传文档至 `data/raw`。"""
         ext = Path(filename).suffix.lower()
         if ext not in (".pdf", ".docx"):
             raise AppError(
@@ -218,7 +227,7 @@ class DocumentAdminService:
         doc_type: str = "plan",
         is_answerable: int = 1,
     ) -> Document:
-        """Idempotently register a local document (used by CLI ingest / ingest-plans)."""
+        """幂等登记本地文档（供 CLI `ingest` / `ingest-plans` 批处理调用）。"""
         sha256 = hashlib.sha256(file_path.read_bytes()).hexdigest()
         existing = db.query(Document).filter(Document.doc_code == doc_code).first()
         if existing:
@@ -256,7 +265,7 @@ class DocumentAdminService:
     def parse_and_persist_sync(
         self, db: Session, doc: Document
     ) -> dict[str, Any]:
-        """Parse document, extract courses/aliases/modules, chunk, and persist atomically."""
+        """同步解析文档并原子落库：抽取块/切片/课程/别名/模块，清空重建前按 `chunk_hash` 复用旧向量。"""
         doc.parse_status = "parsing"
         db.commit()
 
@@ -267,7 +276,7 @@ class DocumentAdminService:
             )
             all_issues = list(res.issues) + list(course_conflicts)
 
-            # Collect existing embeddings keyed by chunk_hash before wiping chunks
+            # 清空旧切片前先按 chunk_hash 缓存已完成向量，重解析时未变动文本免重复嵌入
             old_emb: dict[str, tuple[bytes, int | None, str | None]] = {}
             for ch in db.query(Chunk).filter(Chunk.document_id == doc.id).all():
                 if ch.embedding is not None and ch.embed_status == "done":
@@ -277,7 +286,7 @@ class DocumentAdminService:
                         ch.embedding_model,
                     )
 
-            # Re-entrant wipe of document derivatives
+            # 可重入清理文档派生表，确保单事务内全量刷新
             db.query(ParseIssue).filter(ParseIssue.document_id == doc.id).delete()
             db.query(Chunk).filter(Chunk.document_id == doc.id).delete()
             db.query(Block).filter(Block.document_id == doc.id).delete()
@@ -495,7 +504,7 @@ class DocumentAdminService:
         doc_ids: list[int] | None = None,
         force: bool = False,
     ) -> dict[str, int]:
-        """Batch embed pending (or all if force) chunks into SQLite BLOB."""
+        """批量计算待嵌入（或 `force=True` 时全量）切片的向量并序列化为 float32 BLOB 存入 SQLite。"""
         if not self.embed.available:
             return {"embedded": 0, "skipped": 0, "failed": 0}
 
@@ -540,7 +549,7 @@ class DocumentAdminService:
     async def trigger_parse_task(
         self, db: Session, doc_id: int
     ) -> dict[str, Any]:
-        """Start serial-locked async parse + embedding task, raising 409 if busy."""
+        """启动受串行锁保护的异步解析+嵌入任务；若已有任务运行中则抛 409 `TASK_CONFLICT`。"""
         doc = db.query(Document).filter(Document.id == doc_id).first()
         if not doc:
             raise AppError("DOC_NOT_FOUND", f"文档 {doc_id} 不存在", status_code=404)
@@ -590,7 +599,7 @@ class DocumentAdminService:
     async def trigger_rebuild_task(
         self, db: Session, *, doc_codes: list[str], force: bool
     ) -> dict[str, Any]:
-        """Trigger serial-locked index rebuild (skip if corpus_hash unchanged unless force)."""
+        """启动受串行锁保护的索引重建与分区缓存预热任务；无待嵌入切片且非强制时直接跳过。"""
         chash = compute_corpus_hash(db)
         if self._op_lock.locked():
             raise AppError(
@@ -654,7 +663,7 @@ class DocumentAdminService:
         block_id: int,
         payload: TableBlockEditRequest,
     ) -> dict[str, Any]:
-        """Online table editor save: re-chunk single block, incrementally re-embed, sync courses."""
+        """在线表格编辑器保存：仅对该表格块执行增量重切、按哈希复用向量并重嵌变更切片，同步课程与问题状态。"""
         blk = db.query(Block).filter(Block.id == block_id).first()
         if not blk:
             raise AppError("BLOCK_NOT_FOUND", f"块 {block_id} 不存在", status_code=404)
@@ -693,7 +702,7 @@ class DocumentAdminService:
         blk.structured_json = json.dumps(old_sjson, ensure_ascii=False)
         blk.text_plain = self.parser._table_to_plain(blk.heading or "", new_tbl)
 
-        # Preserve existing chunk embeddings by chunk_hash
+        # 按 chunk_hash 保存旧向量，使本次编辑中未修改的表格行跳过外部 Embedding 调用
         old_chunks = db.query(Chunk).filter(Chunk.block_id == blk.id).all()
         old_emb_by_hash: dict[str, tuple[bytes, int | None, str | None]] = {
             c.chunk_hash: (c.embedding, c.embedding_dim, c.embedding_model)
@@ -763,6 +772,7 @@ class DocumentAdminService:
                 to_embed.append(ch)
         db.flush()
 
+        # 仅针对哈希发生变化的切片分批调用增量 Embedding
         if to_embed and self.embed.available:
             bs = self.settings.embed_batch_size
             for i in range(0, len(to_embed), bs):
@@ -781,7 +791,7 @@ class DocumentAdminService:
                     for ch in batch:
                         ch.embed_status = "failed"
 
-        # Sync courses belonging to this block
+        # 同步该表格块内提取出的课程结构化字段（名称/学分/模块）
         extracted_courses, _ = extract_courses_from_blocks([draft], doc.major, doc.grade)
         for c_dict in extracted_courses:
             existing_c = (
@@ -815,7 +825,7 @@ class DocumentAdminService:
                     )
                 )
 
-        # Resolve specified issues
+        # 按请求标记人工已修复的解析问题；高危问题清零后文档自动从 needs_fix 恢复为 online
         if payload.resolve_issue_ids:
             for iss in (
                 db.query(ParseIssue)
@@ -827,7 +837,6 @@ class DocumentAdminService:
                 iss.resolved_at = ts
 
         doc.parse_version += 1
-        # Update doc parse_status if no remaining unresolved high issues
         remaining_high = (
             db.query(ParseIssue)
             .filter(
@@ -890,6 +899,7 @@ class DocumentAdminService:
     def upsert_baseline(
         self, db: Session, item: BaselineInput
     ) -> CurriculumBaseline:
+        """新增或更新培养方案模块学分基线，强制要求 `evidence_text` 原文依据非空。"""
         if not item.evidence_text.strip():
             raise AppError(
                 code="EMPTY_EVIDENCE_TEXT",

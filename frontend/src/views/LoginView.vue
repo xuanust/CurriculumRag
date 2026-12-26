@@ -1,7 +1,14 @@
+<!--
+  账号登录视图
+  路由：`/login`（公开页面，隐藏顶栏）
+  职责：提供普通用户/管理员模式切换登录表单，提交前由 `authStore.login` 完成 RSA-OAEP 加密，并按账号实际角色与 `redirect` 参数安全跳转。
+  关联接口：`GET /api/auth/public-key`、`POST /api/auth/login`。
+  上下游依赖：依赖 `stores/auth.ts` 与 `stores/admin.ts`。
+-->
 <template>
   <div class="auth-page">
     <div class="auth-shell">
-      <!-- Left Brand Panel -->
+      <!-- 左侧品牌介绍与安全特性面板 -->
       <section class="brand-panel">
         <div class="brand-top">
           <span class="brand-badge">CRAG</span>
@@ -29,7 +36,7 @@
         </div>
       </section>
 
-      <!-- Right Login Card -->
+      <!-- 右侧登录表单卡片 -->
       <section class="form-panel">
         <div class="form-head">
           <h2>账号登录</h2>
@@ -128,6 +135,7 @@ const router = useRouter()
 const authStore = useAuthStore()
 const adminStore = useAdminStore()
 
+// 登录模式默认值根据 redirect 是否指向 /admin 自动判断
 const loginMode = ref<'user' | 'admin'>(
   String(route.query.redirect || '').startsWith('/admin') ? 'admin' : 'user',
 )
@@ -146,6 +154,7 @@ const rules: FormRules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 
+/** 按账号真实角色校验并解析登录后目标路径，避免普通用户跳入管理后台 */
 function resolveTargetPath(): string {
   const raw = typeof route.query.redirect === 'string' ? route.query.redirect : ''
   if (raw && raw.startsWith('/') && !raw.startsWith('/login') && !raw.startsWith('/register')) {
@@ -160,6 +169,7 @@ function resolveTargetPath(): string {
   return authStore.defaultHomePath
 }
 
+/** 校验并执行 RSA-OAEP 加密登录，完成后按角色与来源提示分流 */
 async function handleSubmit() {
   if (!formRef.value) return
   const valid = await formRef.value.validate().catch(() => false)
@@ -197,6 +207,7 @@ async function handleSubmit() {
 </script>
 
 <style scoped>
+/* 登录页双栏卡片布局与移动端响应式适配 */
 .auth-page {
   min-height: 100vh;
   display: flex;

@@ -1,4 +1,20 @@
-"""SQLAlchemy 2.0 ORM models for all 14 tables (v1.2 §3.5.3 + multi-major & enrollment_ym)."""
+"""SQLAlchemy 2.0 ORM 数据模型定义，覆盖全部 16 张 SQLite 业务表。
+
+职责：
+- 语料与解析层：`documents`、`blocks`、`chunks`、`parse_issues`；
+- 培养方案规范层：`modules`、`curriculum_baseline`、`courses`、`course_aliases`；
+- 认证与安全层：`users`、`system_secrets`；
+- 学分与对话层：`student_transcript`、`sessions`、`messages`；
+- 评测与审计层：`eval_cases`、`eval_runs`、`audit_log`。
+
+输入/输出：
+- 输入：SQLAlchemy 声明式元信息与 CHECK/UNIQUE/FK/索引约束；
+- 输出：供 `app.db.session.init_db` 建表及各业务模块读写的 ORM 实体类。
+
+上下游调用关系：
+- 上游：几乎所有后端 API、服务模块与 CLI；
+- 下游：挂载至 `Base.metadata`，由 `app.db.session` 绑定至 SQLite 引擎。
+"""
 from __future__ import annotations
 
 from sqlalchemy import (
@@ -19,6 +35,7 @@ class Base(DeclarativeBase):
 
 
 class Document(Base):
+    """培养方案/大纲/基线/成绩单源文档主表（`documents`），记录文件哈希、版本、生效年月与解析状态。"""
     __tablename__ = "documents"
     __table_args__ = (
         CheckConstraint(
@@ -70,6 +87,7 @@ class Document(Base):
 
 
 class Block(Base):
+    """文档结构化逻辑块表（`blocks`）：章节、表格或条款组，保留层级路径与页码范围。"""
     __tablename__ = "blocks"
     __table_args__ = (
         CheckConstraint(
@@ -106,6 +124,7 @@ class Block(Base):
 
 
 class Chunk(Base):
+    """检索最小切片表（`chunks`）：存储行级/条款级文本、结构化 JSON、小计标记及 float32 向量 BLOB。"""
     __tablename__ = "chunks"
     __table_args__ = (
         CheckConstraint(
@@ -156,6 +175,7 @@ class Chunk(Base):
 
 
 class ParseIssue(Base):
+    """文档解析异常与人工修复追踪表（`parse_issues`）。"""
     __tablename__ = "parse_issues"
     __table_args__ = (
         CheckConstraint(
@@ -187,6 +207,7 @@ class ParseIssue(Base):
 
 
 class Module(Base):
+    """培养方案课程体系模块定义表（`modules`），支持按 `(module_code, major, grade)` 唯一标识。"""
     __tablename__ = "modules"
     __table_args__ = (
         UniqueConstraint("module_code", "major", "grade", name="uq_modules_code_mg"),
@@ -203,6 +224,7 @@ class Module(Base):
 
 
 class CurriculumBaseline(Base):
+    """模块学分要求基线表（`curriculum_baseline`），强制要求正学分与非空原文依据文本。"""
     __tablename__ = "curriculum_baseline"
     __table_args__ = (
         CheckConstraint("required_credit > 0", name="ck_baseline_credit_pos"),
@@ -235,6 +257,7 @@ class CurriculumBaseline(Base):
 
 
 class Course(Base):
+    """标准化课程目录表（`courses`），保存课程编号、规范名称、学分学时、开课学期与先修关系。"""
     __tablename__ = "courses"
     __table_args__ = (
         UniqueConstraint("course_code", "major", "grade", name="uq_courses_cmg"),
@@ -266,6 +289,7 @@ class Course(Base):
 
 
 class CourseAlias(Base):
+    """课程别名与归一化映射表（`course_aliases`），支持简称、旧名、英文名及口语别名命中统计。"""
     __tablename__ = "course_aliases"
     __table_args__ = (
         CheckConstraint(
@@ -290,6 +314,7 @@ class CourseAlias(Base):
 
 
 class User(Base):
+    """系统用户与权限表（`users`），保存 scrypt 密码哈希、角色、登录锁定状态与 `token_version`。"""
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint(
@@ -317,6 +342,7 @@ class User(Base):
 
 
 class SystemSecret(Base):
+    """AES-256-GCM 静态加密的系统敏感配置表（`system_secrets`），当前存放管理员注册密钥。"""
     __tablename__ = "system_secrets"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -330,6 +356,7 @@ class SystemSecret(Base):
 
 
 class StudentTranscript(Base):
+    """学生个人成绩单明细表（`student_transcript`），记录原始/归一化课程、绩点、考试性质及归集状态。"""
     __tablename__ = "student_transcript"
     __table_args__ = (
         CheckConstraint(
@@ -375,6 +402,7 @@ class StudentTranscript(Base):
 
 
 class Session(Base):
+    """用户问答会话表（`sessions`），记录关联用户、专业、入学年月、映射年级与轮次。"""
     __tablename__ = "sessions"
     __table_args__ = (Index("idx_sessions_user", "user_id"),)
 
@@ -397,6 +425,7 @@ class Session(Base):
 
 
 class Message(Base):
+    """会话消息记录表（`messages`），保存问答正文、改写问句、意图、引用/核验 JSON 与耗时/token。"""
     __tablename__ = "messages"
     __table_args__ = (
         CheckConstraint(
@@ -429,6 +458,7 @@ class Message(Base):
 
 
 class EvalCase(Base):
+    """离线评测用例表（`eval_cases`），保存问句类型、标准答案、黄金切片 ID 与人工复核状态。"""
     __tablename__ = "eval_cases"
     __table_args__ = (
         CheckConstraint(
@@ -459,6 +489,7 @@ class EvalCase(Base):
 
 
 class EvalRun(Base):
+    """评测执行批次表（`eval_runs`），记录实验配置、语料哈希、汇总指标与结果文件路径。"""
     __tablename__ = "eval_runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -475,6 +506,7 @@ class EvalRun(Base):
 
 
 class AuditLog(Base):
+    """系统安全与问答审计日志表（`audit_log`），记录拒答、核验、解析失败、异常及认证安全事件。"""
     __tablename__ = "audit_log"
     __table_args__ = (
         CheckConstraint(

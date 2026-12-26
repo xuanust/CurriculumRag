@@ -1,4 +1,9 @@
-"""QueryUnderstanding: coreference rewrite, rule+LLM intent, entity normalization (§4.5)."""
+"""查询理解模块：指代改写、规则优先+LLM 兜底的意图路由、实体归一化与版本覆盖提取（§4.5）。
+
+输入：用户原始问题、多轮历史、专业与年级、可选的归一化器与成绩单存在标记。
+输出：`QueryIntent` 结构化对象（改写结果、意图类别、归一化实体、属性、版本覆盖与降级标记）。
+上下游：由 `ChatPipeline` 调用；依赖 `CourseNormalizer` 与 `LLMProvider`，输出交由版本解析与双闸门消费。
+"""
 from __future__ import annotations
 
 import re
@@ -73,6 +78,8 @@ _ATTR_MAP = {
 
 @dataclass
 class QueryIntent:
+    """查询理解输出的结构化意图对象，贯穿检索、过滤、闸门与生成全链路。"""
+
     original: str
     rewritten: str
     rewrite_applied: bool
@@ -88,21 +95,25 @@ class QueryIntent:
 
 
 def _needs_rewrite(question: str, has_entity: bool) -> bool:
+    """判断是否需要结合多轮历史做指代消解或省略补全。"""
     q = question.strip()
     if any(p in q for p in _COREF_PRONOUNS):
         return True
     if _COREF_LEAD_RE.match(q):
         return True
+    # 短句且不含已知课程实体时，通常是承接上文的追问（如“先修课呢？”）
     if len(q) < 8 and not has_entity:
         return True
     return False
 
 
 def _still_has_coref(text: str) -> bool:
+    """检测改写结果是否仍残留未消解的核心指代词。"""
     return any(p in text for p in ("它", "这门", "那门", "该课", "那个", "前者", "后者"))
 
 
 def _classify_intent_rule(question: str) -> str | None:
+    """规则优先意图路由：范围外 → 学分/成绩 → 条件/政策 → 事实查询。"""
     if _OUT_OF_SCOPE_RE.search(question):
         return "out_of_scope"
     if _CREDIT_RE.search(question):
@@ -115,6 +126,7 @@ def _classify_intent_rule(question: str) -> str | None:
 
 
 def _extract_attributes(question: str) -> list[str]:
+    """抽取问题关注的课程/条款属性标签，用于后续字段级检索与提示辅助。"""
     attrs: list[str] = []
     for attr, kws in _ATTR_MAP.items():
         if any(kw in question for kw in kws):
@@ -123,7 +135,7 @@ def _extract_attributes(question: str) -> list[str]:
 
 
 class QueryUnderstanding:
-    """Transforms conversational user questions into structured QueryIntent."""
+    """将对话式用户问题转换为结构化 `QueryIntent`。"""
 
     def __init__(
         self,
@@ -145,22 +157,24 @@ class QueryUnderstanding:
         rewrite_enabled: bool = True,
         has_transcript: bool = False,
     ) -> QueryIntent:
+        """执行指代改写、意图路由、实体归一化与培养方案年份覆盖提取。"""
         q_clean = question.strip()
         hist = history or []
         norm = normalizer or CourseNormalizer(db=db, settings=self.settings)
         degraded: list[str] = []
 
-        # Initial entity check to avoid unnecessary rewrite on self-contained short entity questions
+        # 预检实体：避免对短但已自包含课程名的提问（如“高数学分”）做多余改写
         pre_entities: list[EntityMatch] = []
         if grade is not None:
             pre_entities = norm.normalize(q_clean, grade, major=major, mode="qa")
         has_known_pre = any(e.course_code is not None for e in pre_entities)
 
-        # 1. Coreference rewrite (only when needed & history exists)
+        # 1. 指代改写（仅在开启改写、存在历史且触发改写条件时调用 LLM，最多重试 2 次）
         rewritten = q_clean
         rewrite_applied = False
         if rewrite_enabled and hist and _needs_rewrite(q_clean, has_known_pre):
             if self.llm.available:
+                # 仅截取最近 5 条消息且每条限制 200 字，控制改写时延与干扰噪声
                 hist_text = "\n".join(
                     f"{'用户' if m['role'] == 'user' else '助手'}：{m['content'][:200]}"
                     for m in hist[-5:]
@@ -176,6 +190,7 @@ class QueryUnderstanding:
                         )
                         lines = [ln.strip() for ln in (resp.content or "").splitlines() if ln.strip()]
                         cand = lines[0] if lines else ""
+                        # 首行有效且不再残留指代词时采纳并提前结束重试
                         if cand and not _still_has_coref(cand):
                             rewritten = cand
                             rewrite_applied = cand != q_clean
@@ -188,12 +203,13 @@ class QueryUnderstanding:
                         rewritten = q_clean
                         rewrite_applied = False
                         break
+                # 两次改写后仍未消解指代时回退原句，避免引入错误改写
                 if _still_has_coref(rewritten) and not rewrite_applied:
                     rewritten = q_clean
             else:
                 degraded.append("no_rewrite")
 
-        # 2. Intent classification (rules first, LLM fallback)
+        # 2. 意图分类：正则规则优先，未命中时交由 LLM 兜底分类
         intent = _classify_intent_rule(rewritten)
         exclude_reason: str | None = None
         has_self_ref = bool(re.search(r"(?:我|我的|本人|自己)", rewritten))
@@ -218,10 +234,11 @@ class QueryUnderstanding:
                             break
                 except ProviderError:
                     pass
+            # LLM 不可用或解析失败时：若已导入成绩单且含第一人称，偏向学分/成绩意图
             if intent is None:
                 intent = "credit" if (has_transcript and has_self_ref) else "factual"
 
-        # Protect personal transcript queries from over-eager LLM out_of_scope fallback
+        # 保护个人成绩单提问：避免 LLM 兜底将未命中明确禁区的个人查询误判为 out_of_scope
         if (
             intent == "out_of_scope"
             and has_transcript
@@ -233,7 +250,7 @@ class QueryUnderstanding:
         if intent == "out_of_scope":
             exclude_reason = "超出培养方案事实性问答能力范围"
 
-        # 3. Entity normalization on final rewritten query
+        # 3. 基于最终改写句执行实体归一化；学分/范围外意图不因未登录实体触发拒答
         entities: list[EntityMatch] = []
         unknown_entity = False
         if grade is not None:
@@ -244,6 +261,7 @@ class QueryUnderstanding:
                 else False
             )
 
+        # 提取用户显式提到的年份（如“2020版”），供 VersionResolver 覆盖会话默认年级
         m_yr = _YEAR_RE.search(rewritten)
         version_override = int(m_yr.group(1)) if m_yr else None
 

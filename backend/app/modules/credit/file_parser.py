@@ -1,4 +1,9 @@
-"""Excel (.xlsx) and CSV transcript file parser (PDF/Word intentionally rejected)."""
+"""成绩单文件解析器：解析上传的 `.xlsx` 与 `.csv` 文件，显式拒绝 PDF/Word 等格式。
+
+输入：上传文件名与原始字节内容。
+输出：`list[PasteTranscriptRow]` 标准化成绩行列表；格式或必需列缺失时抛出 `AppError`。
+上下游：由学分导入路由调用，输出交由 `CreditAggregator.import_transcript` 完成 4 级归集入库。
+"""
 from __future__ import annotations
 
 import csv
@@ -13,6 +18,7 @@ _ALLOWED_EXTS = {".xlsx", ".csv"}
 
 
 def _to_float(val: str | float | int | None) -> float | None:
+    """安全将单元格值转换为浮点数；空值或等级文本返回 None。"""
     if val is None:
         return None
     if isinstance(val, (int, float)):
@@ -27,6 +33,7 @@ def _to_float(val: str | float | int | None) -> float | None:
 
 
 def _map_header(headers: list[str]) -> dict[str, int]:
+    """将教务表头列名模糊映射到标准字段索引（去除空白字符后匹配）。"""
     col_map: dict[str, int] = {}
     for idx, h in enumerate(headers):
         hs = re.sub(r"\s+", "", str(h or ""))
@@ -60,6 +67,7 @@ def _map_header(headers: list[str]) -> dict[str, int]:
 
 
 def _rows_from_grid(grid: list[list[str]]) -> list[PasteTranscriptRow]:
+    """校验必需列（课程名称、学分）并将二维文本矩阵转换为 `PasteTranscriptRow` 列表。"""
     if len(grid) < 2:
         raise AppError(
             code="EMPTY_TRANSCRIPT_FILE",
@@ -112,7 +120,7 @@ def _rows_from_grid(grid: list[list[str]]) -> list[PasteTranscriptRow]:
 
 
 def parse_transcript_file(filename: str, content: bytes) -> list[PasteTranscriptRow]:
-    """Parse uploaded .xlsx or .csv transcript; reject PDF/Word and other formats."""
+    """解析上传的 `.xlsx` 或 `.csv` 成绩单；显式拦截 PDF/Word 等不受支持的格式。"""
     ext = Path(filename).suffix.lower()
     if ext not in _ALLOWED_EXTS:
         raise AppError(
@@ -123,6 +131,7 @@ def parse_transcript_file(filename: str, content: bytes) -> list[PasteTranscript
         )
 
     if ext == ".csv":
+        # 兼容 Windows 教务导出常见的 GB18030/GBK 以及带 BOM 的 UTF-8 编码
         text: str | None = None
         for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
             try:
@@ -140,7 +149,7 @@ def parse_transcript_file(filename: str, content: bytes) -> list[PasteTranscript
         grid = [[c.strip() for c in row] for row in reader if any(c.strip() for c in row)]
         return _rows_from_grid(grid)
 
-    # .xlsx via openpyxl
+    # Excel 读取：只读模式且 data_only=True 取公式计算后的缓存值
     import openpyxl
 
     wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)

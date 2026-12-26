@@ -1,4 +1,17 @@
-"""Rerank provider supporting DashScope gte-rerank-v2 and OpenAI-compatible /rerank."""
+"""重排（Rerank）Provider，适配阿里百炼 `gte-rerank-v2` 与 OpenAI 兼容 `/rerank` 接口。
+
+职责：
+- 根据 `rerank_provider` 配置组装与解析 DashScope 或通用 Rerank 请求/响应；
+- 提供信号量限流、单次重试及降序截断 `top_n` 结果，以及 5 秒超时健康探针。
+
+输入/输出：
+- 输入：查询文本、候选文档文本列表与 `top_n`；
+- 输出：按相关度降序排列的 `(原始索引, relevance_score)` 元组列表或探针字典。
+
+上下游调用关系：
+- 上游：`app.modules.reranker.reranker.Reranker` 与 `DepsHealthCache`；
+- 下游：依赖 `httpx`、`app.core.config.Settings` 与 `app.providers.base`。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +25,7 @@ from app.providers.base import ProviderError, ProviderUnavailableError
 
 
 class RerankProvider:
-    """Adapter for DashScope text-rerank API and OpenAI-compatible rerank endpoints."""
+    """DashScope `text-rerank` 与 OpenAI 兼容 `/rerank` 端点统一适配器。"""
 
     def __init__(
         self,
@@ -38,6 +51,7 @@ class RerankProvider:
         }
 
     def _build_request(self, query: str, docs: list[str], top_n: int) -> tuple[str, dict[str, Any]]:
+        """按配置的 `rerank_provider` 类型构建请求 URL 与 JSON 载荷。"""
         if self.settings.rerank_provider == "dashscope":
             return (
                 self.settings.rerank_base_url,
@@ -60,6 +74,7 @@ class RerankProvider:
         )
 
     def _parse_response(self, data: dict[str, Any]) -> list[tuple[int, float]]:
+        """从 DashScope（`output.results`）或兼容接口（`results`）提取 `(index, score)`。"""
         if self.settings.rerank_provider == "dashscope":
             results = (data.get("output") or {}).get("results") or []
         else:
@@ -73,7 +88,7 @@ class RerankProvider:
     async def rerank(
         self, query: str, docs: list[str], *, top_n: int = 6
     ) -> list[tuple[int, float]]:
-        """Return list of (original_doc_index, relevance_score) sorted descending."""
+        """调用重排接口并返回按相关性分降序排列的 `(原始文档索引, score)`（最多 `top_n` 条）。"""
         if not self.available:
             raise ProviderUnavailableError("rerank", "RERANK_API_KEY / DASHSCOPE_API_KEY 未配置")
         if not docs:
@@ -124,7 +139,7 @@ class RerankProvider:
         return []
 
     async def probe(self) -> dict[str, Any]:
-        """Probe rerank endpoint reachability (5s timeout)."""
+        """使用单条最小样例探测 Rerank 服务连通性与延迟（5 秒超时）。"""
         if not self.available:
             return {
                 "reachable": False,

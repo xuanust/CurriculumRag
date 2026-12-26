@@ -1,4 +1,19 @@
-"""Course entity normalization (§4.4 + §6.2 2-stage 5-level matching)."""
+"""课程实体归一化模块（实现 §4.4 与 §6.2 的两阶段五级匹配）。
+
+职责：
+    将用户问句或学分审核表格中的课程提及对齐到指定 `(major, grade)` 培养方案的标准课程：
+    一阶段做精确词典最长匹配（L1 课程编码 -> L2 标准课程名 -> L3 别名）；
+    二阶段对未覆盖候选短语依次做 L4 编辑距离模糊匹配与 L5 可选向量匹配，失败则返回 `method="none"`。
+
+输入 / 输出：
+    - 输入：原始文本、`grade`/`major`、匹配模式（`qa` / `credit`）及可选上下文学分/向量。
+    - 输出：`EntityMatch` 列表（含匹配方法、置信度与歧义候选列表）。
+
+上下游调用关系：
+    - 上游依赖：`app.core.config`、`app.db.models.{Course, CourseAlias}`、`rapidfuzz`、`numpy`。
+    - 下游调用方：`app.core.pipeline`、`app.modules.query.understanding`、`app.modules.credit.aggregator`、`app.modules.verifier.verifier`；
+      `generate_aliases_for_course` 被 `app.modules.admin.service` 调用。
+"""
 from __future__ import annotations
 
 import re
@@ -13,7 +28,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.db.models import Course, CourseAlias
 
-# Generic short suffixes/words blocked from standalone alias creation (§6.2.3)
+# 通用短词黑名单：禁止单独作为课程别名或参与匹配，避免“实验”“导论”等词引发大面积误召回（§6.2.3）
 _GENERIC_ALIAS_BLOCKLIST = {
     "导论",
     "概论",
@@ -135,7 +150,7 @@ def _is_non_course_phrase(canon: str) -> bool:
 
 
 def canonicalize_course_name(text: str) -> str:
-    """NFKC normalize, uppercase ASCII, collapse spaces, strip punctuation noise."""
+    """NFKC 归一化、移除空白并将全角括号统一为半角括号，消除排版差异。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
     s = re.sub(r"\s+", "", s)
     s = s.replace("（", "(").replace("）", ")")
@@ -143,11 +158,12 @@ def canonicalize_course_name(text: str) -> str:
 
 
 def strip_parens(text: str) -> str:
+    """移除括号及其内容（用于生成不含版本/分册标记的简称别名）。"""
     return _PAREN_RE.sub("", text).strip()
 
 
 def generate_aliases_for_course(course_name_std: str) -> list[tuple[str, str]]:
-    """Auto-generate safe normalized aliases from a canonical course name."""
+    """从标准课程名自动派生安全的归一化别名列表 `[(alias, alias_type), ...]`。"""
     aliases: list[tuple[str, str]] = []
     name = canonicalize_course_name(course_name_std)
     if not name:
@@ -157,19 +173,19 @@ def generate_aliases_for_course(course_name_std: str) -> list[tuple[str, str]]:
     if stripped and stripped != name and len(stripped) >= 3 and stripped not in _GENERIC_ALIAS_BLOCKLIST:
         aliases.append((stripped, "abbr"))
 
-    # Preserve language/edition tag like 面向对象程序设计(Java) -> 面向对象程序设计Java
+    # 保留括号内的语言/技术或分册标识，如“面向对象程序设计(Java)”->“面向对象程序设计Java”
     m = _PAREN_RE.search(name)
     if m and stripped:
         inner = m.group(1).strip()
         if re.fullmatch(r"[A-Za-z0-9+#]+", inner):
             aliases.append((f"{stripped}{inner}", "full_name"))
-        # Also handle "高等数学(1)上" -> "高等数学1上", "高等数学(1)" -> "高等数学1"
+        # 兼容“高等数学(1)上”->“高等数学1上”、“高等数学(1)”->“高等数学1”
         if re.fullmatch(r"\d+", inner):
             compact = _PAREN_RE.sub(inner, name)
             if compact != name:
                 aliases.append((compact, "abbr"))
 
-    # Safe shortened prefix if ends with （1）/(2) etc.
+    # 若以 `(1)`/`(2)上` 等序号结尾且去后缀后长度 >= 4，补充无序号简称
     no_trail_num = re.sub(r"\(\d+\)[上下]?$", "", name).strip()
     if (
         no_trail_num
@@ -179,7 +195,7 @@ def generate_aliases_for_course(course_name_std: str) -> list[tuple[str, str]]:
     ):
         aliases.append((no_trail_num, "abbr"))
 
-    # Deduplicate preserving order
+    # 保序去重并二次过滤泛词黑名单
     seen: set[str] = set()
     uniq: list[tuple[str, str]] = []
     for a, t in aliases:
@@ -191,6 +207,8 @@ def generate_aliases_for_course(course_name_std: str) -> list[tuple[str, str]]:
 
 @dataclass
 class CourseRecord:
+    """词典中缓存的单个标准课程条目。"""
+
     course_id: int
     course_code: str
     course_name_std: str
@@ -202,6 +220,8 @@ class CourseRecord:
 
 @dataclass
 class EntityMatch:
+    """课程实体对齐结果，携带命中方式（L1-L5 或 none）与多义候选。"""
+
     surface: str
     course_code: str | None
     course_name: str | None
@@ -214,7 +234,7 @@ class EntityMatch:
 
 
 class CourseNormalizer:
-    """Normalizes course mentions against a specific (major, grade) dictionary."""
+    """基于 `(major, grade)` 隔离词典执行课程实体归一化。"""
 
     def __init__(
         self,
@@ -277,7 +297,7 @@ class CourseNormalizer:
             id_to_rec = {}
             alias_pairs = []
 
-        # Build surface -> (method, list[CourseRecord]) lookup tables
+        # 构建表面词 -> 课程列表的 L1/L2/L3 查找表
         code_map: dict[str, CourseRecord] = {}
         std_map: dict[str, list[CourseRecord]] = {}
         alias_map: dict[str, list[CourseRecord]] = {}
@@ -298,14 +318,14 @@ class CourseNormalizer:
             if all(x.course_code != rec.course_code for x in lst):
                 lst.append(rec)
 
-        # Enforce max_alias_expand: drop over-generic aliases pointing to > max_alias_expand courses
+        # 执行 max_alias_expand 限幅：丢弃一对多超过阈值的过泛别名，降低歧义噪声
         alias_map = {
             k: v
             for k, v in alias_map.items()
             if len(v) <= self.settings.max_alias_expand
         }
 
-        # Combined descending-length dictionary entries for exact scan
+        # 按表面词长度降序排列扫描词典，确保精确匹配时优先命中完整长词而非截断成短子串
         scan_entries: list[tuple[str, str, list[CourseRecord]]] = []
         for code, rec in code_map.items():
             scan_entries.append((code, "code", [rec]))
@@ -361,7 +381,7 @@ class CourseNormalizer:
     def _longest_dict_scan(
         self, text: str, scope: dict[str, Any]
     ) -> list[EntityMatch]:
-        """Pure-Python descending-length scanner on canonicalized text."""
+        """在归一化文本上基于长度降序与 `occupied` 占用掩码执行最长非重叠精确扫描。"""
         canon_text = canonicalize_course_name(text)
         occupied = [False] * len(canon_text)
         hits: list[EntityMatch] = []
@@ -398,16 +418,16 @@ class CourseNormalizer:
     def _extract_uncovered_phrases(
         self, text: str, exact_hits: list[EntityMatch]
     ) -> list[str]:
-        """Extract explicit course-like phrases not covered by dictionary hits (QA mode)."""
+        """QA 模式下提取未被词典覆盖的疑似课程短语（未知课程编码、书名号及问句课程后缀），送入二阶段匹配。"""
         covered_surfaces = {h.surface for h in exact_hits}
         out: list[str] = []
-        # 1. Explicit course codes that were NOT in dictionary (unknown course code!)
+        # 1. 未在词典中出现的显式课程编码（用于识别“未收录课程号”并避免幻觉答复）
         for m in _CODE_TOKEN_RE.finditer(text):
             tok = m.group(0).upper()
             if tok not in {s.upper() for s in covered_surfaces}:
                 out.append(tok)
 
-        # 2. Explicit book-title course mentions (《...》)
+        # 2. 书名号《...》包裹的显式课程名候选
         def _maybe_add(raw_phrase: str) -> None:
             phrase = raw_phrase.strip()
             if not phrase or len(phrase) < 2:
@@ -431,12 +451,12 @@ class CourseNormalizer:
         for m in _BOOK_TITLE_RE.finditer(text):
             _maybe_add(m.group(1))
 
-        # 3. Bare course-attribute suffix phrases only when no exact/book-title hit exists
+        # 3. 仅在无精确命中也无书名号候选时，才从“XX这门课/XX多少学分”等后缀模式中提取候选
         if not exact_hits and not out:
             stripped_text = _BOOK_TITLE_RE.sub("", text)
             for m in _BARE_COURSE_SUFFIX_RE.finditer(stripped_text):
                 cand = m.group(1).strip()
-                # Exclude copula/table-row fragments like "行是多少学分"
+                # 排除“行是多少学分”等表格系动词碎片
                 if cand.endswith(("行是", "共是", "应是", "需是", "都是", "是", "为", "有")) and len(cand) <= 3:
                     continue
                 _maybe_add(cand)
@@ -445,7 +465,7 @@ class CourseNormalizer:
     def scan_known_entities(
         self, text: str, grade: int, *, major: str | None = None
     ) -> list[EntityMatch]:
-        """Longest-first dictionary scan without heuristic phrase guessing (§6.1.2)."""
+        """仅执行最长优先的精确词典扫描，不做启发式短语猜测（§6.1.2）。"""
         target_major = major or self.settings.default_major
         scope = self._load_scope(target_major, grade)
         return self._longest_dict_scan(text, scope)
@@ -461,11 +481,15 @@ class CourseNormalizer:
         course_vectors: dict[str, np.ndarray] | None = None,
         query_vector: np.ndarray | None = None,
     ) -> list[EntityMatch]:
-        """2-stage 5-level entity normalization (§6.2.4)."""
+        """执行两阶段五级实体归一化（§6.2.4）。
+
+        `credit` 模式用于单条成绩单课程校验，支持按 `ctx_credit`（学分）对同名/模糊课程消歧；
+        `qa` 模式面向自由问句，先做全文最长扫描再对未覆盖短语尝试 L4/L5。
+        """
         target_major = major or self.settings.default_major
         scope = self._load_scope(target_major, grade)
 
-        # Stage 1: L1-L3 exact dict scan
+        # 第一阶段：L1（编码）- L2（标准名）- L3（别名）精确匹配
         if mode == "credit":
             canon_in = canonicalize_course_name(text)
             if canon_in.upper() in scope["code_map"]:
@@ -492,13 +516,13 @@ class CourseNormalizer:
             candidates = self._extract_uncovered_phrases(text, results)
 
         records: list[CourseRecord] = scope["records"]
-        # Stage 2: L4 fuzzy -> L5 vector -> none on uncovered candidates
+        # 第二阶段：对未覆盖候选依次尝试 L4 模糊匹配 -> L5 向量兜底 -> none
         for raw in candidates:
             s = canonicalize_course_name(raw)
             if not s:
                 continue
 
-            # L4 rapidfuzz ratio
+            # L4 rapidfuzz 编辑距离比例匹配，保留与最高分差距 < 0.03 的候选以便暴露多义性
             scored: list[tuple[float, CourseRecord]] = []
             for r in records:
                 rc = canonicalize_course_name(r.course_name_std)
@@ -520,7 +544,7 @@ class CourseNormalizer:
                 )
                 continue
 
-            # L5 optional vector match
+            # L5 可选余弦向量匹配（仅在调用方传入预计算课程向量与查询向量时启用）
             if course_vectors and query_vector is not None and records:
                 vec_cands: list[tuple[float, CourseRecord]] = []
                 for r in records:

@@ -1,6 +1,13 @@
+<!--
+  管理后台 - 文档解析预览与在线表格编辑器视图
+  路由：`/admin/documents/:id`（需 admin / super_admin 角色）
+  职责：提供双栏工作台（左栏原 PDF 页/解析纯文本与异常勾选清单，右栏在线网格化表格编辑器），支持表头重命名、行增删插、小计行标记、表注维护，保存后触发增量重切分与指纹复用重嵌入。
+  关联接口：`GET /api/admin/documents/{id}`、`PUT /api/admin/blocks/{block_id}/table`、`GET /api/documents/{doc_code}/file?token=...`。
+  上下游依赖：依赖 `api/http.ts`、`stores/admin.ts`、`stores/auth.ts` 与 `types/api.ts`。
+-->
 <template>
   <div class="page-container editor-page">
-    <!-- Top Bar -->
+    <!-- 顶部文档信息栏与解析块筛选/选择器 -->
     <el-card shadow="never" class="top-bar-card">
       <div class="doc-header">
         <div class="doc-meta-left">
@@ -47,7 +54,7 @@
       </div>
     </el-card>
 
-    <!-- Incremental Save Result Banner -->
+    <!-- 增量保存与重嵌入统计结果提示条 -->
     <el-alert
       v-if="lastSaveResult"
       type="success"
@@ -57,9 +64,9 @@
       @close="lastSaveResult = null"
     />
 
-    <!-- Dual Pane Workspace -->
+    <!-- 双栏校对与编辑工作区 -->
     <div v-if="activeBlock" class="dual-pane">
-      <!-- Left Pane: Original PDF / Plain Text & Issues -->
+      <!-- 左栏：原 PDF 页 / 解析纯文本预览与当前块异常核对 -->
       <el-card shadow="never" class="pane-card left-pane">
         <template #header>
           <div class="pane-head">
@@ -73,7 +80,7 @@
           </div>
         </template>
 
-        <!-- Unresolved Issues on this Block -->
+        <!-- 当前块未解决异常列表（保存表格时勾选即同步标记已解决） -->
         <div v-if="activeBlock.issues_list.length > 0" class="block-issues-box">
           <div class="issues-title">
             当前块存在 {{ activeBlock.issues_list.length }} 条未解决解析异常（保存时勾选即可标为已解决）：
@@ -121,7 +128,7 @@
         </div>
       </el-card>
 
-      <!-- Right Pane: Interactive Online Table Editor -->
+      <!-- 右栏：在线网格化表格编辑器或非表格块文本预览 -->
       <el-card shadow="never" class="pane-card right-pane">
         <template #header>
           <div class="pane-head">
@@ -139,7 +146,7 @@
         </template>
 
         <div v-if="activeBlock.block_type === 'table' && editHeaders.length > 0" class="editor-body">
-          <!-- Column Headers Editor -->
+          <!-- 表头列名编辑器 -->
           <div class="sub-section-label">表头列名（可直接编辑，同步影响行键值对）</div>
           <div class="headers-row">
             <div v-for="(col, cIdx) in editHeaders" :key="col.col" class="header-chip">
@@ -152,7 +159,7 @@
             </div>
           </div>
 
-          <!-- Grid Rows Editor -->
+          <!-- 表格数据行网格编辑区 -->
           <div class="sub-section-label" style="margin-top: 12px">
             表格数据行（共 {{ editRows.length }} 行；标黄为小计行，红框为关联异常页行）
           </div>
@@ -212,7 +219,7 @@
             </table>
           </div>
 
-          <!-- Footnotes Editor -->
+          <!-- 表注编辑区 -->
           <div class="footnotes-editor">
             <div class="fn-head">
               <span class="sub-section-label">表注（footnotes）</span>
@@ -265,6 +272,7 @@ const router = useRouter()
 const adminStore = useAdminStore()
 const authStore = useAuthStore()
 
+// 当前路由文档 ID、视图筛选、左栏预览模式与 PDF 页码状态
 const docId = computed(() => Number(route.params.id))
 const loading = ref(false)
 const saving = ref(false)
@@ -274,12 +282,14 @@ const selectedBlockId = ref<number | null>(null)
 const leftViewMode = ref<'pdf' | 'text'>('pdf')
 const activePdfPage = ref<number>(1)
 
+// 表格编辑器草稿副本（表头、行数据、表注、待标记已解决的异常 ID）
 const editHeaders = ref<TableHeaderCol[]>([])
 const editRows = ref<TableRowEdit[]>([])
 const editFootnotes = ref<string[]>([])
 const resolveIssueIds = ref<number[]>([])
 const lastSaveResult = ref<TableBlockEditResponse | null>(null)
 
+// 解析块统计与按类型/异常状态过滤
 const blocks = computed(() => docDetail.value?.items || [])
 const tableCount = computed(() => blocks.value.filter((b) => b.block_type === 'table').length)
 const issueBlockCount = computed(() => blocks.value.filter((b) => b.issues > 0).length)
@@ -294,6 +304,7 @@ const activeBlock = computed<DocumentBlockItem | null>(
   () => blocks.value.find((b) => b.block_id === selectedBlockId.value) || null,
 )
 
+/** 构造带 JWT 参数与页码锚点的原 PDF 预览地址 */
 const pdfUrl = computed(() => {
   if (!docDetail.value) return ''
   const code = encodeURIComponent(docDetail.value.doc_code)
@@ -301,6 +312,7 @@ const pdfUrl = computed(() => {
   return `/api/documents/${code}/file?token=${tok}#page=${activePdfPage.value}`
 })
 
+/** 将指定解析块的数据深拷贝到右侧表格编辑器表单，并定位 PDF 起始页或异常页 */
 function loadEditableFromBlock(blk: DocumentBlockItem | null) {
   if (!blk) return
   const queryPage = Number(route.query.page)
@@ -337,10 +349,12 @@ function loadEditableFromBlock(blk: DocumentBlockItem | null) {
   }
 }
 
+// 切换选中的解析块时刷新编辑表单与左侧预览页
 watch(selectedBlockId, () => {
   loadEditableFromBlock(activeBlock.value)
 })
 
+/** 拉取文档完整解析块列表；默认优先定位路由参数指定的异常块，其次第一个含异常表格块 */
 async function fetchDetail(preferBlockId?: number | null) {
   loading.value = true
   try {
@@ -366,6 +380,7 @@ async function fetchDetail(preferBlockId?: number | null) {
 
 onMounted(() => fetchDetail())
 
+/** 重命名表头列并同步迁移所有行 `cells` 字典中的键名 */
 function renameHeaderCol(colIdx: number, newName: string) {
   const trimmed = newName.trim()
   if (!trimmed) return
@@ -380,6 +395,7 @@ function renameHeaderCol(colIdx: number, newName: string) {
   }
 }
 
+/** 创建包含当前全部表头字段的空白表格行 */
 function createEmptyRow(defaultPage: number | null, defaultModule: string | null): TableRowEdit {
   const cells: Record<string, string> = {}
   for (const h of editHeaders.value) {
@@ -396,6 +412,7 @@ function createEmptyRow(defaultPage: number | null, defaultModule: string | null
   }
 }
 
+/** 在表格末尾追加一行（继承末行页码与模块编码） */
 function appendRow() {
   const last = editRows.value[editRows.value.length - 1]
   editRows.value.push(
@@ -403,6 +420,7 @@ function appendRow() {
   )
 }
 
+/** 在指定行索引处插入一行 */
 function insertRow(index: number) {
   const refRow = editRows.value[Math.min(index, editRows.value.length - 1)]
   editRows.value.splice(
@@ -412,10 +430,12 @@ function insertRow(index: number) {
   )
 }
 
+/** 删除指定行索引的数据行 */
 function deleteRow(index: number) {
   editRows.value.splice(index, 1)
 }
 
+/** 判断某行是否命中或邻近当前块的解析异常（用于左侧红框高亮提示） */
 function isRowNearIssue(row: TableRowEdit): boolean {
   if (!activeBlock.value?.issues_list.length) return false
   const rowText = Object.values(row.cells).join(' ')
@@ -429,6 +449,7 @@ function isRowNearIssue(row: TableRowEdit): boolean {
   })
 }
 
+/** 规范化行号与小计说明后提交保存，触发后端增量重切分与嵌入缓存复用 */
 async function saveTableBlock() {
   if (!activeBlock.value) return
   saving.value = true
@@ -471,6 +492,7 @@ async function saveTableBlock() {
 </script>
 
 <style scoped>
+/* 双栏编辑工作台、异常提示框与粘性表头编辑表格样式 */
 .editor-page {
   max-width: 1440px;
 }

@@ -1,5 +1,10 @@
-/** Zero-dependency XSS-safe Markdown renderer for structured QA answers. */
+/**
+ * 零依赖且防 XSS 的轻量 Markdown 渲染器
+ * - 职责：将结构化问答文本安全转义后渲染为 HTML，支持标题、GFM 表格、引用块、列表、分割线、行内代码、加粗、高亮（==text==）及可点击溯源引用上标（[n]）。
+ * - 上下游依赖：无外部依赖；配合 `styles/main.css`（.cite-sup）与 `views/ChatView.vue` 的 `.md-*` 样式及点击事件委托使用。
+ */
 
+/** HTML 特殊字符转义，防止回答内容引入 XSS 注入 */
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
@@ -9,8 +14,9 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;')
 }
 
+/** 渲染行内语法：代码保护、高亮、加粗与溯源引用角标按钮 */
 function renderInline(escaped: string): string {
-  // 1. Protect inline code spans first so **, ==, [n] inside code stay literal
+  // 1. 先占位保护行内代码，避免其内部的 **、==、[n] 被误解析
   const codeTokens: string[] = []
   let s = escaped.replace(/`([^`\n]+)`/g, (_m, code) => {
     const idx = codeTokens.length
@@ -18,24 +24,25 @@ function renderInline(escaped: string): string {
     return `\u0000CODE${idx}\u0000`
   })
 
-  // 2. Highlight ==text==
+  // 2. 高亮标记 ==text==
   s = s.replace(/==([^=\n]+)==/g, '<mark class="md-mark">$1</mark>')
 
-  // 3. Bold **text** and __text__
+  // 3. 加粗 **text** 与 __text__
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong class="md-strong">$1</strong>')
   s = s.replace(/__([^_\n]+)__/g, '<strong class="md-strong">$1</strong>')
 
-  // 4. Traceable citation superscripts [n]
+  // 4. 可溯源引用上标按钮 [n]（通过 data-cite-idx 供外层事件委托定位证据抽屉）
   s = s.replace(
     /\[(\d+)\]/g,
     '<button type="button" class="cite-sup" data-cite-idx="$1">[$1]</button>',
   )
 
-  // 5. Restore inline code spans
+  // 5. 还原行内代码占位符
   s = s.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => codeTokens[Number(i)] || '')
   return s
 }
 
+/** 拆分单行 GFM 表格单元格并去除首尾竖线与空白 */
 function splitTableCells(line: string): string[] {
   let trimmed = line.trim()
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
@@ -43,12 +50,14 @@ function splitTableCells(line: string): string[] {
   return trimmed.split('|').map((c) => c.trim())
 }
 
+/** 判断某行是否为合法的 GFM 表格分隔行（如 |---|:---:|） */
 function isTableSeparator(line: string): boolean {
   const cells = splitTableCells(line)
   if (cells.length === 0) return false
   return cells.every((c) => /^:?-{2,}:?$/.test(c))
 }
 
+/** 解析 GFM 表格分隔行中的列对齐方式 */
 function parseTableAlign(sepLine: string): Array<'left' | 'center' | 'right'> {
   return splitTableCells(sepLine).map((c) => {
     const left = c.startsWith(':')
@@ -59,6 +68,7 @@ function parseTableAlign(sepLine: string): Array<'left' | 'center' | 'right'> {
   })
 }
 
+/** 将原始 Markdown 文本安全转换为可供 `v-html` 渲染的 HTML 字符串 */
 export function renderMarkdownHtml(raw: string): string {
   if (!raw) return ''
   const escapedLines = escapeHtml(raw.replace(/\r\n/g, '\n')).split('\n')
@@ -69,20 +79,20 @@ export function renderMarkdownHtml(raw: string): string {
     const line = escapedLines[i]
     const trimmed = line.trim()
 
-    // Blank line
+    // 空行
     if (!trimmed) {
       i++
       continue
     }
 
-    // Horizontal rule
+    // 水平分割线
     if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       out.push('<hr class="md-hr" />')
       i++
       continue
     }
 
-    // Headings (# to ####)
+    // 标题（# 至 ####）
     const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/)
     if (hMatch) {
       const level = hMatch[1].length
@@ -92,7 +102,7 @@ export function renderMarkdownHtml(raw: string): string {
       continue
     }
 
-    // GFM Table: header row + separator row + body rows
+    // GFM 表格：表头行 + 分隔行 + 数据行
     if (
       trimmed.includes('|') &&
       i + 1 < escapedLines.length &&
@@ -142,7 +152,7 @@ export function renderMarkdownHtml(raw: string): string {
       continue
     }
 
-    // Blockquote ("> " — escaped as "&gt; " or "&gt;")
+    // 引用块（"> " 经转义后为 "&gt; " 或 "&gt;"）
     if (/^&gt;(?:\s|$)/.test(trimmed)) {
       const qLines: string[] = []
       while (i < escapedLines.length && /^&gt;(?:\s|$)/.test(escapedLines[i].trim())) {
@@ -155,7 +165,7 @@ export function renderMarkdownHtml(raw: string): string {
       continue
     }
 
-    // Unordered list (- / * )
+    // 无序列表（- / * / +）
     if (/^[-*+]\s+/.test(trimmed)) {
       const items: string[] = []
       while (i < escapedLines.length && /^[-*+]\s+/.test(escapedLines[i].trim())) {
@@ -168,7 +178,7 @@ export function renderMarkdownHtml(raw: string): string {
       continue
     }
 
-    // Ordered list (1. )
+    // 有序列表（1. ）
     if (/^\d+\.\s+/.test(trimmed)) {
       const items: string[] = []
       while (i < escapedLines.length && /^\d+\.\s+/.test(escapedLines[i].trim())) {
@@ -181,7 +191,7 @@ export function renderMarkdownHtml(raw: string): string {
       continue
     }
 
-    // Regular paragraph (stop before blank line or next block construct)
+    // 普通段落（遇空行或下一个块级语法时截断）
     const pLines: string[] = []
     while (i < escapedLines.length) {
       const cur = escapedLines[i]

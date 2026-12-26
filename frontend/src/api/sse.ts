@@ -1,6 +1,12 @@
+/**
+ * 流式问答 SSE 客户端
+ * - 职责：通过 `fetch` ReadableStream 消费 `POST /api/chat/query` 返回的 Server-Sent Events 流，按事件名解析并回调给问答视图。
+ * - 上下游依赖：依赖 `api/http.ts`（令牌、错误类、401 通知）与 `types/api.ts`；由 `views/ChatView.vue` 调用。
+ */
 import { ApiError, getStoredAccessToken, notifyUnauthorized } from '@/api/http'
 import type { ChatQueryRequest, CitationCard, VerifyPayload } from '@/types/api'
 
+/** SSE 事件回调集合，对应后端 meta / delta / verify / citations / refusal / done 六类事件 */
 export interface SSEHandlers {
   onMeta?: (data: Record<string, unknown>) => void
   onDelta?: (data: { text: string }) => void
@@ -15,6 +21,7 @@ export interface SSEHandlers {
   onDone?: (data: Record<string, unknown>) => void
 }
 
+/** 解析单个 SSE 事件块（以空行分隔）并按 `event` 类型派发到对应回调 */
 function dispatchBlock(rawBlock: string, handlers: SSEHandlers): void {
   const lines = rawBlock.split(/\r?\n/)
   let evName = ''
@@ -64,6 +71,12 @@ function dispatchBlock(rawBlock: string, handlers: SSEHandlers): void {
   }
 }
 
+/**
+ * 发起流式培养方案问答请求并逐块解析 SSE 响应
+ * @param req 问答请求体（含会话、专业、入学年月及可选学生哈希）
+ * @param handlers 各阶段事件回调
+ * @param signal 用于手动停止生成的 AbortSignal
+ */
 export async function streamChatQuery(
   req: ChatQueryRequest,
   handlers: SSEHandlers,
@@ -92,7 +105,7 @@ export async function streamChatQuery(
         message = errBody.error.message || message
       }
     } catch {
-      // ignore
+      // 忽略非 JSON 错误体解析异常，沿用默认错误文案
     }
     if (resp.status === 401) {
       notifyUnauthorized(code, message)
@@ -108,6 +121,7 @@ export async function streamChatQuery(
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
 
+  // 持续读取 UTF-8 流式分片，按空行切分完整 SSE 事件块
   while (true) {
     const { done, value } = await reader.read()
     if (value) {

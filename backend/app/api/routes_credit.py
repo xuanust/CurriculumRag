@@ -1,4 +1,18 @@
-"""Credit parsing, aggregation, and gap endpoints (§5.3.10–5.3.11)."""
+"""成绩单解析、学分归集核算与模块缺口查询接口（§5.3.10–5.3.11）。
+
+职责：
+- 支持教务 HTML/文本粘贴解析（`parse-paste`）与 Excel/CSV/JSON 成绩单导入归集（`analyze`）；
+- 查询指定模块缺口（`gap`）、读取最近一次归集快照（`latest`）及清空个人成绩单（`transcript`）；
+- 所有数据严格隔离至当前登录用户的 `uid_{user.id}`，忽略客户端传入的 `student_hash`。
+
+输入/输出：
+- 输入：粘贴 HTML/文本、multipart `.xlsx`/`.csv` 文件或 `CreditAnalyzeRequest` JSON；
+- 输出：结构化成绩行、学分对账报告、GPA 汇总、通识分布及模块缺口报告。
+
+上下游调用关系：
+- 上游：`app.main` 挂载于 `/api/credit`，前端学分归集分析页调用；
+- 下游：调用 `parse_paste_transcript`、`parse_transcript_file`、`VersionResolver` 与 `ServiceRegistry.credit`。
+"""
 from __future__ import annotations
 
 import json
@@ -33,6 +47,7 @@ def parse_paste(
     req: ParsePasteRequest,
     _user: User = Depends(require_user),
 ) -> ParsePasteResponse:
+    """解析教务系统复制粘贴的 HTML/纯文本成绩单，并与已有行去重合并。"""
     return parse_paste_transcript(
         html=req.html, text=req.text, existing_rows=req.existing_rows
     )
@@ -45,8 +60,13 @@ async def analyze_credit(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> CreditAnalyzeResponse:
+    """导入（或复用库中已有）成绩单并执行确定性学分归集、GPA 统计与对账核验。
+
+    同时兼容 `multipart/form-data`（上传 `.xlsx`/`.csv`）与 `application/json`（粘贴行/仅重算）。
+    """
     ctype = (request.headers.get("content-type") or "").lower()
     vr = VersionResolver()
+    # 强制使用登录用户 ID 派生隔离键，防止越权读写他人成绩数据
     student_hash = f"uid_{current_user.id}"
 
     if "multipart/form-data" in ctype:
@@ -113,6 +133,7 @@ def get_credit_gap(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> GapReportResponse:
+    """计算当前用户在指定专业/版本与模块下的已修学分、缺口及未修课程清单。"""
     _ = student_hash  # ignored; always scoped to authenticated user
     effective_hash = f"uid_{current_user.id}"
     target_grade = grade
@@ -145,6 +166,7 @@ def get_latest_credit(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> LatestCreditResponse:
+    """读取当前用户已导入的最近一份成绩单明细及实时归集摘要。"""
     target_grade = grade
     if target_grade is None and enrollment_ym and major:
         mapped_g, err = VersionResolver().map_enrollment_ym_to_grade(
@@ -169,6 +191,7 @@ def clear_transcript(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, int]:
+    """清空当前用户在指定专业（或全部专业）下保存的个人成绩单记录。"""
     deleted = reg.credit.clear_transcript(
         db, student_hash=f"uid_{current_user.id}", major=major
     )

@@ -1,4 +1,18 @@
-"""Application configuration and secret helpers."""
+"""应用全局配置中心与密钥清洗/脱敏辅助函数。
+
+职责：
+- 通过 Pydantic `BaseSettings` 从环境变量及 `.env`（`backend/.env` 与仓库根 `.env`）加载运行时配置；
+- 提供东八区 ISO 时间戳、密钥去引号清洗、脱敏展示、指纹摘要及相对路径解析工具；
+- 在未显式配置 `JWT_SECRET_KEY` 时自动生成并持久化至 `data/.jwt_secret`。
+
+输入/输出：
+- 输入：系统环境变量、`backend/.env`、仓库根目录 `.env`；
+- 输出：缓存的 `Settings` 单例及格式化时间/脱敏密钥字符串。
+
+上下游调用关系：
+- 上游：几乎所有后端模块（入口、鉴权、数据库、Provider、检索/生成/校验/学分管线）；
+- 下游：依赖 `app.core.logging.get_logger` 输出密钥自动生成告警日志。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -20,12 +34,12 @@ _logger = get_logger(__name__)
 
 
 def now_iso() -> str:
-    """Return ISO 8601 timestamp in +08:00 timezone."""
+    """返回东八区（+08:00）秒级精度 ISO 8601 时间戳字符串。"""
     return datetime.now(TZ_SHANGHAI).isoformat(timespec="seconds")
 
 
 def clean_secret(value: str | None) -> str:
-    """Strip whitespace and matching surrounding quotes from a secret string."""
+    """去除密钥字符串首尾空白及成对包裹的单/双引号。"""
     if not value:
         return ""
     s = value.strip()
@@ -35,7 +49,7 @@ def clean_secret(value: str | None) -> str:
 
 
 def mask_key(key: str | None) -> str:
-    """Return masked secret representation such as sk-****1234."""
+    """返回脱敏后的密钥表示（如 `sk-****1234`），避免明文泄露。"""
     s = clean_secret(key)
     if not s:
         return ""
@@ -46,7 +60,7 @@ def mask_key(key: str | None) -> str:
 
 
 def key_fingerprint(key: str | None) -> tuple[int, str]:
-    """Return (length, sha256[:8]) fingerprint without exposing key plaintext."""
+    """返回 `(长度, sha256前8位)` 指纹，用于在日志/排查中比对密钥而不暴露明文。"""
     s = clean_secret(key)
     if not s:
         return (0, "")
@@ -54,7 +68,7 @@ def key_fingerprint(key: str | None) -> tuple[int, str]:
 
 
 class Settings(BaseSettings):
-    """Runtime settings loaded from environment variables and .env files."""
+    """从环境变量及 `.env` 文件加载的运行时配置模型。"""
 
     model_config = SettingsConfigDict(
         env_file=(str(BACKEND_DIR / ".env"), str(REPO_ROOT / ".env")),
@@ -168,6 +182,7 @@ class Settings(BaseSettings):
 
     @property
     def effective_jwt_secret(self) -> str:
+        """获取有效 JWT 密钥：优先使用配置值，否则读取或自动生成持久化至 `data/.jwt_secret`。"""
         if self.jwt_secret_key:
             return self.jwt_secret_key
         secret_file = self.data_path / ".jwt_secret"
@@ -175,6 +190,7 @@ class Settings(BaseSettings):
             existing = secret_file.read_text(encoding="utf-8").strip()
             if existing:
                 return existing
+        # 持久化自动生成的密钥，确保服务重启后既有登录会话不会全部失效
         generated = secrets.token_hex(32)
         secret_file.parent.mkdir(parents=True, exist_ok=True)
         secret_file.write_text(generated, encoding="utf-8")
@@ -190,13 +206,16 @@ class Settings(BaseSettings):
 
     @property
     def effective_embed_api_key(self) -> str:
+        """Embedding API 密钥回退链：优先 `EMBED_API_KEY`，未配置时复用 `DASHSCOPE_API_KEY`。"""
         return self.embed_api_key or self.dashscope_api_key
 
     @property
     def effective_rerank_api_key(self) -> str:
+        """Rerank API 密钥回退链：优先 `RERANK_API_KEY`，未配置时复用 `DASHSCOPE_API_KEY`。"""
         return self.rerank_api_key or self.dashscope_api_key
 
     def resolve_path(self, raw: str) -> Path:
+        """将相对路径相对于 `BACKEND_DIR` 解析为绝对路径，绝对路径原样返回。"""
         p = Path(raw)
         if p.is_absolute():
             return p
@@ -221,5 +240,5 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Return cached Settings instance."""
+    """返回进程级缓存的 `Settings` 单例。"""
     return Settings()

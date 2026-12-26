@@ -1,4 +1,19 @@
-"""Partitioned in-memory numpy dense matrix and jieba+BM25 index (§3.6)."""
+"""按专业/年级分区的内存 numpy 稠密向量矩阵与 jieba + BM25 稀疏索引（§3.6）。
+
+职责：
+    从数据库加载已定稿（`final`）切片，构建并缓存按 `(major, grade, include_unanswerable)`
+    隔离的内存向量矩阵与 BM25Okapi 索引（含磁盘 pickle 缓存与语料指纹失效检测）；
+    另提供 `FixedLengthIndexStore` 维护 512-token 平铺切片基线索引供消融评测使用。
+
+输入 / 输出：
+    - 输入：SQLAlchemy 会话、`major`/`grade` 过滤条件及查询向量/文本。
+    - 输出：`PartitionIndex` 索引分片，以及稠密/稀疏检索的 `(ChunkMeta, score)` Top-K 列表。
+
+上下游调用关系：
+    - 上游依赖：`app.core.config`、`app.db.models`、`jieba`、`rank_bm25`、`numpy`（`FixedLengthIndexStore` 按需调用 `chunker`/`parser`）。
+    - 下游调用方：`retriever.py`、`app.api.deps`、`app.core.pipeline`、`app.modules.admin.service`、`app.modules.eval.service`；
+      `tokenize_for_bm25` 被 `app.modules.verifier.verifier` 复用。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -66,6 +81,8 @@ _PUNCT_RE = re.compile(r"^[\s\W_]+$")
 
 @dataclass
 class ChunkMeta:
+    """检索命中后随候选传递的轻量切片元数据快照（免回表查询）。"""
+
     chunk_id: int
     block_id: int
     document_id: int
@@ -91,6 +108,8 @@ class ChunkMeta:
 
 @dataclass
 class PartitionIndex:
+    """单个 `(major, grade, include_unanswerable)` 隔离分区的稠密+稀疏索引容器。"""
+
     major: str
     grade: int
     include_unanswerable: bool
@@ -104,7 +123,7 @@ class PartitionIndex:
 
 
 def compute_corpus_hash(db: Session, major: str | None = None) -> str:
-    """Compute stable corpus fingerprint across online/final chunks."""
+    """基于切片总数、最大 ID 与最新更新时间生成稳定的语料指纹，用于缓存失效判定。"""
     q = db.query(
         func.count(Chunk.id),
         func.coalesce(func.max(Chunk.id), 0),
@@ -118,7 +137,7 @@ def compute_corpus_hash(db: Session, major: str | None = None) -> str:
 
 
 def tokenize_for_bm25(text: str, custom_terms: set[str] | None = None) -> list[str]:
-    """Tokenize text using jieba cut_for_search while preserving course codes and terms."""
+    """使用 jieba 搜索引擎模式分词，并将课程名/编码/别名以高词频注入词典以防被切碎。"""
     if custom_terms:
         for term in custom_terms:
             if len(term) >= 2:
@@ -133,7 +152,7 @@ def tokenize_for_bm25(text: str, custom_terms: set[str] | None = None) -> list[s
 
 
 class IndexManager:
-    """Process-level partition cache keyed by (major, grade, include_unanswerable)."""
+    """进程级索引分区缓存管理器，键为 `(major, grade, include_unanswerable)`。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -236,6 +255,7 @@ class IndexManager:
         include_unanswerable: bool = False,
         force_rebuild: bool = False,
     ) -> PartitionIndex:
+        """获取或按指纹重建指定 `(major, grade)` 的稠密矩阵与 BM25 索引分区。"""
         cache_g = grade if grade is not None else 0
         key = (major, cache_g, include_unanswerable)
         fp = self._partition_fingerprint(db, major, grade, include_unanswerable)
@@ -243,7 +263,7 @@ class IndexManager:
         if not force_rebuild and cached is not None and cached.fingerprint == fp:
             return cached
 
-        # Load chunks joined with document + block metadata
+        # 联合加载已定稿切片及其所属文档标题、父块路径与字符偏移
         q = (
             db.query(Chunk, Document.title, Block.path, Block.heading, Block.char_start, Block.char_end)
             .join(Document, Chunk.document_id == Document.id)
@@ -305,6 +325,7 @@ class IndexManager:
                     dense_pos.append(pos)
                     dense_vecs.append(vec)
 
+        # 仅当全部向量维度一致时才堆叠成二维 float32 矩阵，避免混入不同 Embedding 模型产出的向量
         matrix: np.ndarray | None = None
         if dense_vecs:
             dim = dense_vecs[0].shape[0]
@@ -338,7 +359,7 @@ class IndexManager:
                 bm25 = BM25Okapi(tokenized_corpus)
                 try:
                     pkl_file.parent.mkdir(parents=True, exist_ok=True)
-                    # Clean stale pkl files for same partition prefix
+                    # 清理同分区旧指纹对应的过期 BM25 pickle 缓存，防止磁盘膨胀
                     prefix = f"bm25_{hashlib.md5(major.encode('utf-8')).hexdigest()[:6]}_{grade}_{int(include_unanswerable)}_"
                     for old in pkl_file.parent.glob(f"{prefix}*.pkl"):
                         if old != pkl_file:
@@ -366,6 +387,7 @@ class IndexManager:
     def search_dense(
         self, part: PartitionIndex, query_vec: np.ndarray, top_k: int = 20
     ) -> list[tuple[ChunkMeta, float]]:
+        """在 L2 归一化矩阵上以点积计算余弦相似度，并用 `argpartition` 抽取局部 Top-K。"""
         if part.matrix is None or len(part.dense_pos) == 0:
             return []
         q = np.asarray(query_vec, dtype=np.float32)
@@ -382,7 +404,7 @@ class IndexManager:
     def search_sparse(
         self, db: Session, part: PartitionIndex, query: str, top_k: int = 20
     ) -> list[tuple[ChunkMeta, float]]:
-        """BM25 search returning RAW unnormalized scores (never divided by max)."""
+        """BM25 稀疏检索，严格返回未做最大值归一化的原始分数（便于下游门控保留绝对置信度）。"""
         if part.bm25 is None or not part.chunks:
             return []
         terms = self._load_custom_terms(db, part.major, part.grade)
@@ -390,7 +412,7 @@ class IndexManager:
         if not q_tokens:
             return []
         raw_scores = np.asarray(part.bm25.get_scores(q_tokens), dtype=np.float64)
-        # Light chunk_type weighting without max-score normalization
+        # 对结构化数据行与条款块给予 1.1x 轻量偏置（不做 max 归一化，避免虚高拉平低相关查询）
         for i, m in enumerate(part.chunks):
             if m.chunk_type in ("table_row", "clause"):
                 raw_scores[i] *= 1.1
@@ -433,7 +455,7 @@ def get_index_manager() -> IndexManager:
 
 
 class FixedLengthIndexStore:
-    """Cached flat fixed_length (512-token) partition store for A2/B2/C2 baseline comparison."""
+    """缓存的 512-token 固定长度平铺索引，专供评测 A2/B2/C2 基线消融对比使用（负向合成 chunk_id 防止与数据库主键冲突）。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -619,6 +641,7 @@ class FixedLengthIndexStore:
                 dense_pos.append(pos)
                 dense_vecs.append(vec)
 
+        # 仅当全部向量维度一致时才堆叠成二维 float32 矩阵，避免混入不同 Embedding 模型产出的向量
         matrix: np.ndarray | None = None
         if dense_vecs:
             dim = dense_vecs[0].shape[0]
@@ -650,6 +673,7 @@ class FixedLengthIndexStore:
     def search_dense(
         self, part: PartitionIndex, query_vec: np.ndarray, top_k: int = 20
     ) -> list[tuple[ChunkMeta, float]]:
+        """在 L2 归一化矩阵上以点积计算余弦相似度，并用 `argpartition` 抽取局部 Top-K。"""
         return self._delegate.search_dense(part, query_vec, top_k=top_k)
 
     def search_sparse(

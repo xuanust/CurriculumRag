@@ -1,6 +1,13 @@
+<!--
+  管理后台 - 用户与主管理员密钥管理视图
+  路由：`/admin/users`（仅 super_admin 角色可访问）
+  职责：展示与治理主管理员注册密钥（显隐切换、复制、随机重置、RSA-OAEP 加密自定义新密钥），以及全量用户账号检索、角色筛选、禁用/启用与删除。
+  关联接口：`GET/PUT /api/admin/auth/register-key`、`GET /api/admin/auth/users`、`PATCH /api/admin/auth/users/{id}/status`、`DELETE /api/admin/auth/users/{id}`。
+  上下游依赖：依赖 `api/http.ts`、`utils/crypto.ts`、`stores/auth.ts` 与 `types/api.ts`。
+-->
 <template>
   <div class="page-container">
-    <!-- Card 1: Master Admin Register Key Governance -->
+    <!-- 卡片 1：主管理员注册密钥治理 -->
     <el-card shadow="never" class="section-card">
       <template #header>
         <div class="card-header">
@@ -69,7 +76,7 @@
       </div>
     </el-card>
 
-    <!-- Card 2: Account & Role Governance -->
+    <!-- 卡片 2：全量账号列表、筛选与状态/删除管理 -->
     <el-card shadow="never" class="section-card" style="margin-top: 16px">
       <template #header>
         <div class="card-header">
@@ -189,7 +196,7 @@
       </el-table>
     </el-card>
 
-    <!-- Custom Key Dialog -->
+    <!-- 自定义主管理员注册密钥弹窗（经 RSA-OAEP 加密提交） -->
     <el-dialog
       v-model="customDialogVisible"
       title="自定义主管理员注册密钥"
@@ -235,6 +242,7 @@ import { withEncryptedPayload } from '@/utils/crypto'
 
 const authStore = useAuthStore()
 
+// 主管理员注册密钥显隐、加载/轮换状态与自定义密钥弹窗状态
 const keyLoading = ref(false)
 const rotating = ref(false)
 const keyVisible = ref(false)
@@ -243,27 +251,32 @@ const registerKeyInfo = ref<MasterKeyResponse | null>(null)
 const customDialogVisible = ref(false)
 const customKeyInput = ref('')
 
+// 全量用户表格、角色筛选与关键字搜索状态
 const usersLoading = ref(false)
 const users = ref<AdminUserItem[]>([])
 const userTotal = ref(0)
 const roleFilter = ref('')
 const keyword = ref('')
 
+/** 将 ISO 时间戳格式化为 `YYYY-MM-DD HH:mm:ss` */
 function formatTime(iso: string | null): string {
   if (!iso) return '-'
   return iso.replace('T', ' ').slice(0, 19)
 }
 
+/** 判断账号登录锁定截止时间是否仍在未来 */
 function isLocked(lockedUntil: string | null): boolean {
   if (!lockedUntil) return false
   const ts = Date.parse(lockedUntil)
   return !Number.isNaN(ts) && ts > Date.now()
 }
 
+/** 保护当前登录账号与所有主管理员账号，禁止在界面禁用或删除 */
 function isProtected(row: AdminUserItem): boolean {
   return row.id === authStore.user?.id || row.role === 'super_admin'
 }
 
+/** 拉取当前生效的主管理员注册密钥及更新元信息 */
 async function loadRegisterKey() {
   keyLoading.value = true
   try {
@@ -275,6 +288,7 @@ async function loadRegisterKey() {
   }
 }
 
+/** 将当前注册密钥复制到剪贴板 */
 async function copyRegisterKey() {
   const val = registerKeyInfo.value?.register_key
   if (!val) return
@@ -286,6 +300,7 @@ async function copyRegisterKey() {
   }
 }
 
+/** 二次确认后由后端一键随机重置注册密钥（旧密钥立即失效） */
 async function handleRandomRotate() {
   try {
     await ElMessageBox.confirm(
@@ -313,11 +328,13 @@ async function handleRandomRotate() {
   }
 }
 
+/** 打开自定义注册密钥弹窗并清空上次输入 */
 function openCustomKeyDialog() {
   customKeyInput.value = ''
   customDialogVisible.value = true
 }
 
+/** 校验长度后使用 RSA-OAEP 加密提交自定义注册密钥 */
 async function submitCustomKey() {
   const trimmed = customKeyInput.value.trim()
   if (trimmed.length < 6 || trimmed.length > 64) {
@@ -348,6 +365,7 @@ async function submitCustomKey() {
   }
 }
 
+/** 按角色与关键字筛选拉取全量用户列表 */
 async function loadUsers() {
   usersLoading.value = true
   try {
@@ -367,6 +385,7 @@ async function loadUsers() {
   }
 }
 
+/** 二次确认后启用或禁用目标账号（禁用会吊销其既有令牌） */
 async function toggleUserStatus(row: AdminUserItem) {
   const nextActive = !row.is_active
   const actionText = nextActive ? '启用' : '禁用'
@@ -394,6 +413,7 @@ async function toggleUserStatus(row: AdminUserItem) {
   }
 }
 
+/** 二次确认后永久删除目标非受保护账号 */
 async function removeUser(row: AdminUserItem) {
   try {
     await ElMessageBox.confirm(
@@ -414,6 +434,7 @@ async function removeUser(row: AdminUserItem) {
   }
 }
 
+// 页面挂载时并发加载注册密钥信息与用户列表
 onMounted(() => {
   loadRegisterKey()
   loadUsers()
@@ -421,6 +442,7 @@ onMounted(() => {
 </script>
 
 <style scoped>
+/* 密钥展示面板、卡片头部与筛选栏布局样式 */
 .card-header {
   display: flex;
   align-items: center;

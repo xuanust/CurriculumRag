@@ -1,4 +1,9 @@
-"""DB-backed evaluation runner for /api/eval/run and /api/eval/report/{run_id}."""
+"""评测服务模块：驱动 `/api/eval/run` 与 `/api/eval/report/{run_id}` 的数据库持久化评测执行器。
+
+输入：评测运行配置 `EvalRunRequest`（筛选条件、检索/切块/开关参数）或 `run_id`。
+输出：脱敏落库的 `EvalRun` 记录、汇总指标报告（拒答准确率、误拒率、召回/精确、引用命中、延迟分位）与失败明细。
+上下游：由 eval 路由调用；复用 `ChatPipeline.run_stream`、`FixedLengthIndexStore` 及 `eval/scripts/metrics.py` 指标函数，读写 `EvalCase`/`EvalRun` 表。
+"""
 from __future__ import annotations
 
 import json
@@ -22,6 +27,7 @@ if str(REPO_ROOT / "eval" / "scripts") not in sys.path:
 
 
 def _sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """落库前剔除包含 key/token/secret/password 的敏感配置字段，避免密钥泄露。"""
     out = {}
     for k, v in cfg.items():
         if any(sec in k.lower() for sec in ("key", "token", "secret", "password")):
@@ -31,6 +37,7 @@ def _sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _map_config_to_overrides(cfg: Any, fixed_store: FixedLengthIndexStore | None = None) -> dict[str, Any]:
+    """将评测配置项映射为 `ChatPipeline.run_stream` 所需的 `eval_overrides` 消融参数字典。"""
     ret = str(cfg.retrieval or "hybrid_rerank")
     if ret == "dense_only":
         mode, use_rr = "dense_only", False
@@ -65,7 +72,7 @@ def _percentile(vals: list[int | None], pct: float) -> int | None:
 
 
 class EvalService:
-    """Runs evaluation cases and persists sanitized EvalRun records."""
+    """执行数据库评测集并持久化脱敏后的 `EvalRun` 指标与报告。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -78,6 +85,7 @@ class EvalService:
         *,
         operator: str | None = None,
     ) -> dict[str, Any]:
+        """按筛选条件逐用例回放 `ChatPipeline.run_stream`，计算整体及分题型指标并写回 `EvalRun`。"""
         if db.query(EvalRun).filter(EvalRun.run_code == req.run_code).first():
             raise AppError(
                 code="EVAL_RUN_EXISTS",
@@ -109,6 +117,7 @@ class EvalService:
         db.refresh(run)
 
         pipe = pipeline or ChatPipeline(settings=self.settings)
+        # 若选用固定长度切块基线对比，按需构建独立索引存储
         fixed_store: FixedLengthIndexStore | None = None
         if req.config.chunking == "fixed_length":
             fixed_store = FixedLengthIndexStore(self.settings)
@@ -116,7 +125,7 @@ class EvalService:
 
         overrides = _map_config_to_overrides(req.config, fixed_store=fixed_store)
 
-        # Optional metrics helper reuse
+        # 按需复用离线评测脚本中的召回/引用指标函数；缺失时降级跳过相应指标
         try:
             from metrics import (
                 compute_citation_hit,
@@ -153,6 +162,7 @@ class EvalService:
                 grade=c.grade,
                 options=ChatQueryOptions(top_k=max(20, req.config.rerank_top_n * 5)),
             )
+            # 解析 SSE 事件流：拼接 delta 正文并采集 done/citations/eval_trace 等终态载荷
             async for raw_sse in pipe.run_stream(db, qreq, eval_overrides=overrides):
                 for block in raw_sse.strip().split("\n\n"):
                     ev_name = ""
@@ -189,6 +199,7 @@ class EvalService:
                 answered += 1
                 tstats["answered"] += 1
 
+            # 范围外用例考核拒答准确率；可答用例考核误拒率与检索/引用质量
             if c.question_type == "out_of_scope":
                 out_of_scope_total += 1
                 if status == "refused":
@@ -250,6 +261,7 @@ class EvalService:
         }
 
     def get_report(self, db: Session, run_id: int) -> dict[str, Any]:
+        """读取指定评测记录详情，并将 `failures` 从整体指标字典中弹出作为顶层字段返回。"""
         run = db.query(EvalRun).filter(EvalRun.id == run_id).first()
         if not run:
             raise AppError("EVAL_RUN_NOT_FOUND", f"评测记录 {run_id} 不存在", status_code=404)

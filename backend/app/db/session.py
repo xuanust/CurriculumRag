@@ -1,4 +1,18 @@
-"""SQLite engine, PRAGMA hooks, and session management."""
+"""SQLite 引擎创建、PRAGMA 钩子、幂等在线迁移与 FastAPI 会话依赖。
+
+职责：
+- 为每个 SQLite 连接强制开启外键约束、WAL 并发日志模式及 5s busy_timeout；
+- 在 `init_db` 中建表并执行向后兼容的幂等迁移（补齐 `user_id` 列及重建 `audit_log` CHECK 约束）；
+- 管理进程级引擎与 `sessionmaker` 单例，提供 FastAPI `get_db()` 依赖与测试用 `reset_engine()`。
+
+输入/输出：
+- 输入：数据库文件路径或 `:memory:`；
+- 输出：SQLAlchemy `Engine`、`sessionmaker` 或按请求周期关闭的 `Session` 生成器。
+
+上下游调用关系：
+- 上游：`app.main`、`app.cli` 与所有使用 `Depends(get_db)` 的 API 路由；
+- 下游：依赖 `app.core.config.get_settings` 与 `app.db.models.Base`。
+"""
 from __future__ import annotations
 
 from collections.abc import Generator
@@ -13,7 +27,7 @@ from app.db.models import Base
 
 
 def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
-    """Enforce SQLite foreign keys, WAL journal mode, and busy timeout on every connection."""
+    """为每条 SQLite 连接开启外键约束、WAL 日志模式与 5 秒写锁等待超时。"""
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys = ON;")
     cursor.execute("PRAGMA journal_mode = WAL;")
@@ -22,7 +36,7 @@ def _apply_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> Non
 
 
 def create_sqlite_engine(db_path: Path | str) -> Engine:
-    """Create a SQLAlchemy engine for SQLite with required PRAGMA hooks."""
+    """创建挂载 PRAGMA 钩子的 SQLite SQLAlchemy 引擎（允许跨线程复用连接给 FastAPI）。"""
     path_str = str(db_path)
     if path_str != ":memory:":
         p = Path(path_str)
@@ -41,7 +55,7 @@ def create_sqlite_engine(db_path: Path | str) -> Engine:
 
 
 def _run_sqlite_migrations(engine: Engine) -> None:
-    """Idempotent in-place SQLite schema upgrades preserving existing data."""
+    """执行幂等原地 SQLite 表结构升级，保留既有业务数据。"""
     with engine.begin() as conn:
         for table_name, index_name in (
             ("sessions", "idx_sessions_user"),
@@ -66,6 +80,7 @@ def _run_sqlite_migrations(engine: Engine) -> None:
                     )
                 )
 
+        # SQLite 不支持直接 ALTER CHECK 约束，需通过新建表 + 拷贝 + 替换的方式补齐认证事件类型
         audit_sql = conn.execute(
             text(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='audit_log'"
@@ -117,7 +132,7 @@ def _run_sqlite_migrations(engine: Engine) -> None:
 
 
 def init_db(engine: Engine) -> None:
-    """Create all tables/indexes and run idempotent in-place SQLite migrations."""
+    """创建全部ORM表结构与索引，并执行幂等原地 SQLite 迁移。"""
     Base.metadata.create_all(bind=engine)
     _run_sqlite_migrations(engine)
 
@@ -127,7 +142,7 @@ _SESSION_FACTORY: sessionmaker[Session] | None = None
 
 
 def get_engine() -> Engine:
-    """Return process-wide SQLite engine."""
+    """获取进程级共享的 SQLite 引擎单例（首次调用时自动初始化建表与迁移）。"""
     global _ENGINE
     if _ENGINE is None:
         settings = get_settings()
@@ -137,7 +152,7 @@ def get_engine() -> Engine:
 
 
 def reset_engine(db_path: Path | str | None = None) -> Engine:
-    """Reset engine and session factory (used in tests or DB reload)."""
+    """销毁并重建全局引擎与会话工厂（主要用于测试隔离或切换数据库文件）。"""
     global _ENGINE, _SESSION_FACTORY
     if _ENGINE is not None:
         _ENGINE.dispose()
@@ -149,7 +164,7 @@ def reset_engine(db_path: Path | str | None = None) -> Engine:
 
 
 def get_session_factory() -> sessionmaker[Session]:
-    """Return process-wide sessionmaker."""
+    """返回进程级 `sessionmaker` 单例（关闭 expire_on_commit 防止响应序列化时触发额外查询）。"""
     global _SESSION_FACTORY
     if _SESSION_FACTORY is None:
         _SESSION_FACTORY = sessionmaker(
@@ -159,7 +174,7 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 def get_db() -> Generator[Session, None, None]:
-    """FastAPI dependency yielding a SQLAlchemy Session."""
+    """FastAPI 路由依赖：产出请求级 SQLAlchemy `Session` 并在结束后确保关闭。"""
     factory = get_session_factory()
     db = factory()
     try:

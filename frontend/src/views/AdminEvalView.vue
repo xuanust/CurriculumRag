@@ -1,6 +1,13 @@
+<!--
+  管理后台 - RAG 评测对比与失败归因视图
+  路由：`/admin/eval`（需 admin / super_admin 角色）
+  职责：提供 6 组检索×切片主对照实验快捷配置与参数表单，发起评测任务，对比历史指标（忠实度、精确率、召回率、拒答准确率、延迟等），并展示单次评测的分题型表现与四阶段失败归因。
+  关联接口：`GET /api/eval/runs`、`POST /api/eval/run`、`GET /api/eval/report/{run_id}`。
+  上下游依赖：依赖 `api/http.ts` 与 `types/api.ts`。
+-->
 <template>
   <div class="page-container">
-    <!-- Launch Eval Card -->
+    <!-- 评测任务配置与发起卡片 -->
     <el-card shadow="never">
       <template #header>
         <div class="toolbar">
@@ -73,7 +80,7 @@
       </el-form>
     </el-card>
 
-    <!-- Runs History Comparison Table -->
+    <!-- 历史评测记录与核心指标横向对比表 -->
     <el-card shadow="never" style="margin-top: 14px">
       <template #header>
         <span class="title">历史评测记录与指标对比 ({{ runs.length }})</span>
@@ -141,7 +148,7 @@
       </el-table>
     </el-card>
 
-    <!-- Single Run Report Detail -->
+    <!-- 单次评测报告详情与四阶段失败归因面板 -->
     <el-card v-if="activeReport" shadow="never" style="margin-top: 14px">
       <template #header>
         <div class="toolbar">
@@ -187,6 +194,7 @@ import { ElMessage } from 'element-plus'
 import { ApiError, apiFetch } from '@/api/http'
 import type { EvalReportResponse, EvalRunSummary } from '@/types/api'
 
+// 列表与执行状态、题库题量、历史实验与当前展开报告详情
 const loading = ref(false)
 const running = ref(false)
 const evalCasesCount = ref(0)
@@ -201,6 +209,7 @@ const runForm = reactive({
   limit: 120,
 })
 
+// 6 组检索策略 × 切片策略主对照消融实验快捷预设
 const presets = [
   { label: 'A1 纯稠密×行结构化', code: 'A1-dense-row', retrieval: 'dense_only', chunking: 'row_structured' },
   { label: 'A2 纯稠密×定长512', code: 'A2-dense-fixed512', retrieval: 'dense_only', chunking: 'fixed_length' },
@@ -210,17 +219,20 @@ const presets = [
   { label: 'C2 混合+重排×定长512', code: 'C2-hybrid-rerank-fixed512', retrieval: 'hybrid_rerank', chunking: 'fixed_length' },
 ]
 
+/** 应用预设实验配置并生成带时间戳后缀的唯一实验编号 */
 function applyPreset(p: (typeof presets)[number]) {
   runForm.run_code = `${p.code}-${Date.now().toString().slice(-4)}`
   runForm.retrieval = p.retrieval
   runForm.chunking = p.chunking
 }
 
+/** 将 0–1 比例指标格式化为一位小数百分比 */
 function formatPct(val: unknown): string {
   if (typeof val !== 'number') return '-'
   return `${(val * 100).toFixed(1)}%`
 }
 
+// 将报告中按题型聚合的统计字典转换为表格行数组
 const byTypeRows = computed(() => {
   if (!activeReport.value) return []
   return Object.entries(activeReport.value.by_type || {}).map(([qtype, stats]) => ({
@@ -229,6 +241,7 @@ const byTypeRows = computed(() => {
   }))
 })
 
+/** 拉取评测题库规模与历史评测运行列表 */
 async function loadRuns() {
   loading.value = true
   try {
@@ -246,6 +259,7 @@ async function loadRuns() {
 
 onMounted(loadRuns)
 
+/** 按当前参数发起一次评测任务，完成后刷新列表并自动展开报告 */
 async function startEval() {
   if (!runForm.run_code.trim()) {
     ElMessage.warning('请填写实验编号')
@@ -277,6 +291,7 @@ async function startEval() {
   }
 }
 
+/** 拉取并展开指定运行记录的完整评测报告与失败归因 */
 async function viewReport(runId: number) {
   try {
     activeReport.value = await apiFetch<EvalReportResponse>(`/api/eval/report/${runId}`)
@@ -287,6 +302,7 @@ async function viewReport(runId: number) {
 </script>
 
 <style scoped>
+/* 评测配置栏、预设按钮组与报告指标卡片样式 */
 .toolbar {
   display: flex;
   justify-content: space-between;

@@ -1,4 +1,13 @@
-"""AuthService: bootstrap, RSA-encrypted auth, lockout, key rotation, and user management."""
+"""认证服务模块：主管理员初始化、RSA+scrypt+AES-GCM 认证流程、防爆破锁定、密钥轮换与用户管理。
+
+安全链路：
+- 传输层：客户端用 RSA-2048 公钥（RSA-OAEP-SHA256）加密密码/管理员注册密钥提交，由 `RSATransportCipher` 解密；
+- 口令层：经 `hash_password`（加盐 scrypt 慢哈希）落库，登录/改密经 `verify_password` 常量时间比对；
+- 静态层：主管理员注册密钥经 `encrypt_secret_at_rest`（AES-256-GCM）密文存储于 `SystemSecret`，并另存 SHA-256 摘要用于常量时间核验。
+
+输入/输出：接收注册/登录/改密/密钥轮换/用户治理请求模型，返回 JWT `AuthResponse`、档案或管理列表视图。
+上下游：由 auth/admin 路由调用；依赖 `app.core.crypto`、`app.core.auth` 及 `User`/`SystemSecret`/`AuditLog` 表。
+"""
 from __future__ import annotations
 
 import hmac
@@ -94,7 +103,7 @@ def _to_admin_item(user: User) -> AdminUserItem:
 
 
 class AuthService:
-    """Encapsulates authentication, account lifecycle, and master register key governance."""
+    """封装账号注册登录、会话令牌吊销、失败锁定、主管理员注册密钥治理与用户管理。"""
 
     def __init__(self, settings: Settings, cipher: RSATransportCipher) -> None:
         self.settings = settings
@@ -102,6 +111,7 @@ class AuthService:
 
     @staticmethod
     def _log_audit(db: Session, event_type: str, payload: dict[str, Any]) -> None:
+        """写入脱敏认证审计日志（严禁记录明文密码或密钥）。"""
         rec = AuditLog(
             ts=now_iso(),
             event_type=event_type,
@@ -111,7 +121,7 @@ class AuthService:
         db.commit()
 
     def bootstrap_defaults(self, db: Session) -> None:
-        """Idempotently seed initial super_admin user and encrypted master register key."""
+        """幂等初始化默认 `super_admin` 账号及 AES-256-GCM 静态加密的主管理员注册密钥。"""
         changed = False
         ts = now_iso()
 
@@ -169,6 +179,7 @@ class AuthService:
             db.commit()
 
     def ensure_bootstrapped(self, db: Session) -> None:
+        """轻量检查主管理员账号与注册密钥是否就绪，缺失时触发幂等补齐。"""
         has_super = db.query(User.id).filter(User.role == "super_admin").first() is not None
         has_secret = (
             db.query(SystemSecret.id)
@@ -180,10 +191,12 @@ class AuthService:
             self.bootstrap_defaults(db)
 
     def register(self, db: Session, req: RegisterRequest) -> AuthResponse:
+        """注册普通用户或管理员（RSA 解密口令与密钥 → scrypt 哈希落库 → 签发 JWT）。"""
         self.ensure_bootstrapped(db)
 
         username = validate_username(req.username)
         role = (req.role or "user").strip()
+        # 禁止通过公开接口直接注册 super_admin，仅允许 user / admin
         if role == "super_admin":
             raise AppError(
                 code="FORBIDDEN",
@@ -204,9 +217,11 @@ class AuthService:
                 status_code=409,
             )
 
+        # RSA-OAEP-SHA256 解密前端提交的口令密文，并校验强度
         plain_password = self.cipher.decrypt_b64(req.encrypted_password, req.key_id)
         validate_password_strength(plain_password)
 
+        # 注册管理员须额外提交 RSA 加密的主管理员注册密钥，并通过 SHA-256 常量时间比对核验
         if role == "admin":
             if not req.encrypted_admin_key:
                 raise AppError(
@@ -278,6 +293,7 @@ class AuthService:
         )
 
     def login(self, db: Session, req: LoginRequest) -> AuthResponse:
+        """执行登录校验：账号状态与锁定检查 → RSA 解密 → scrypt 校验 → 失败计数锁定或签发 JWT。"""
         self.ensure_bootstrapped(db)
 
         username = req.username.strip()
@@ -403,6 +419,7 @@ class AuthService:
     def update_profile(
         self, db: Session, user: User, req: UpdateProfileRequest
     ) -> UserProfile:
+        """按请求显式传入字段集合（`model_fields_set`）局部更新用户昵称及默认专业/入学年月。"""
         fields = req.model_fields_set
         if "display_name" in fields:
             user.display_name = _clean_optional_str(req.display_name)
@@ -420,6 +437,7 @@ class AuthService:
     def change_password(
         self, db: Session, user: User, req: ChangePasswordRequest
     ) -> AuthResponse:
+        """验证旧密码后更新 scrypt 哈希并递增 `token_version`，使旧 JWT 全部失效后签发新令牌。"""
         old_pwd = self.cipher.decrypt_b64(req.encrypted_old_password, req.key_id)
         if not verify_password(old_pwd, user.password_hash):
             raise AppError(
@@ -452,11 +470,13 @@ class AuthService:
         )
 
     def logout(self, db: Session, user: User) -> None:
+        """通过递增 `token_version` 主动吊销当前账号已签发的所有旧 JWT。"""
         user.token_version += 1
         user.updated_at = now_iso()
         db.commit()
 
     def get_master_register_key(self, db: Session) -> MasterKeyResponse:
+        """从 `SystemSecret` 读取并使用 AES-256-GCM 解密返回当前主管理员注册密钥（仅限主管理员调用）。"""
         self.ensure_bootstrapped(db)
         secret = (
             db.query(SystemSecret)
@@ -485,6 +505,7 @@ class AuthService:
     def rotate_master_register_key(
         self, db: Session, operator: User, req: RotateMasterKeyRequest
     ) -> MasterKeyResponse:
+        """轮换主管理员注册密钥（支持 RSA 加密自定义密钥或随机生成），以 AES-256-GCM+SHA-256 覆盖持久化。"""
         self.ensure_bootstrapped(db)
         if req.encrypted_new_key:
             new_key = self.cipher.decrypt_b64(
@@ -547,6 +568,7 @@ class AuthService:
         role: str | None = None,
         keyword: str | None = None,
     ) -> AdminUserListResponse:
+        """按角色和用户名/昵称关键字筛选用户列表，供主管理员后台展示。"""
         q = db.query(User)
         if role and role.strip():
             q = q.filter(User.role == role.strip())
@@ -566,6 +588,7 @@ class AuthService:
         target_id: int,
         is_active: bool,
     ) -> AdminUserItem:
+        """启用或禁用目标账号（禁用时递增 `token_version` 强制踢下线，启用时清空锁定计数；禁止操作自身或主管理员）。"""
         target = db.query(User).filter(User.id == target_id).first()
         if target is None:
             raise AppError(
@@ -604,6 +627,7 @@ class AuthService:
         return _to_admin_item(target)
 
     def delete_user(self, db: Session, operator: User, target_id: int) -> None:
+        """删除目标用户账号并记录审计日志（禁止删除自身或主管理员）。"""
         target = db.query(User).filter(User.id == target_id).first()
         if target is None:
             raise AppError(

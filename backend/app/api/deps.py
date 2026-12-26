@@ -1,4 +1,17 @@
-"""Shared singleton service dependencies for FastAPI routes."""
+"""FastAPI 路由共享的进程级单例服务注册表。
+
+职责：
+- 集中创建并持有 LLM/Embed/Rerank Provider、索引管理器、问答管线、文档管理、学分归集、评测、健康缓存、RSA 密码器与认证服务实例；
+- 支持通过 `reset()` 在测试或配置重载时重建全部单例。
+
+输入/输出：
+- 输入：全局 `get_settings()` 配置与 `get_index_manager()` 索引管理器；
+- 输出：通过 `get_registry()` 返回的 `ServiceRegistry` 单例对象。
+
+上下游调用关系：
+- 上游：`app.main` 及 `app.api.routes_*` 通过 `Depends(get_registry)` 获取服务；
+- 下游：聚合 `app.core.*`、`app.providers.*`、`app.modules.*` 的核心服务类。
+"""
 from __future__ import annotations
 
 from app.core.config import get_settings
@@ -16,12 +29,13 @@ from app.providers.rerank import RerankProvider
 
 
 class ServiceRegistry:
-    """Holds process-wide service singletons (re-creatable in tests)."""
+    """持有进程级核心服务单例的容器（可在测试中调用 `reset()` 重置）。"""
 
     def __init__(self) -> None:
         self.reset()
 
     def reset(self) -> None:
+        """按当前配置重新实例化所有 Provider 与业务服务，并共享同一索引管理器。"""
         settings = get_settings()
         self.llm = LLMProvider(settings)
         self.embed = EmbedProvider(settings)
@@ -50,4 +64,5 @@ _REGISTRY = ServiceRegistry()
 
 
 def get_registry() -> ServiceRegistry:
+    """返回全局服务注册表单例。"""
     return _REGISTRY

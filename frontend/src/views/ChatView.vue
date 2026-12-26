@@ -1,6 +1,13 @@
+<!--
+  学生端智能问答主视图
+  路由：`/`（需登录）
+  职责：提供培养方案适用口径切换（专业 + 入学年月自动映射版本）、多会话管理、一键清除隐私数据、SSE 流式问答、跨版本双栏对比展示、引用溯源卡片与原文抽屉联动，以及断言级校验透视。
+  关联接口：`GET/POST/DELETE /api/chat/sessions`、`POST /api/chat/query`（SSE）。
+  上下游依赖：依赖 `api/http.ts`、`api/sse.ts`、`utils/markdown.ts`、`components/EvidenceDrawer.vue`、`stores/student.ts` 与 `stores/admin.ts`。
+-->
 <template>
   <div class="chat-layout">
-    <!-- Left Sidebar -->
+    <!-- 左侧边栏：适用口径卡片、成绩关联开关、会话历史与隐私清理 -->
     <aside class="chat-sidebar">
       <div class="profile-card">
         <div class="card-title">培养方案适用口径</div>
@@ -117,10 +124,10 @@
       </div>
     </aside>
 
-    <!-- Center Chat Area -->
+    <!-- 中央问答主区域 -->
     <section class="chat-stage">
       <div ref="msgScrollRef" class="messages-scroll">
-        <!-- Empty State with Demo Questions -->
+        <!-- 空会话欢迎页与演示快捷提问卡片 -->
         <div v-if="messages.length === 0 && !streaming" class="welcome-panel">
           <div class="welcome-title">
             {{ studentStore.major }} ·
@@ -144,23 +151,23 @@
           </div>
         </div>
 
-        <!-- Messages -->
+        <!-- 对话消息列表（外层统一委托处理 .cite-sup 引用角标点击） -->
         <div v-else class="messages-list" @click="handleCitationClickDelegate">
           <div v-for="msg in messages" :key="msg.localId" class="msg-row" :class="msg.role">
-            <!-- User Bubble -->
+            <!-- 用户消息气泡 -->
             <div v-if="msg.role === 'user'" class="user-bubble">
               {{ msg.content }}
             </div>
 
-            <!-- Assistant Bubble -->
+            <!-- 助手消息气泡 -->
             <div v-else class="assistant-bubble">
-              <!-- Live Stage Bar -->
+              <!-- 流式处理阶段提示条 -->
               <div v-if="msg.isStreaming || msg.stageText" class="stage-bar">
                 <el-icon v-if="msg.isStreaming" class="is-loading"><Loading /></el-icon>
                 <span>{{ msg.stageText }}</span>
               </div>
 
-              <!-- Refusal Card (replaces streamed body completely) -->
+              <!-- 拒答卡片（校验不通过或超纲拦截时完整替代流式正文） -->
               <div v-if="msg.status === 'refused' || msg.refusal" class="refusal-card">
                 <div class="refusal-head">
                   <el-tag type="danger" effect="dark" size="small">
@@ -177,7 +184,7 @@
                 </div>
               </div>
 
-              <!-- Normal or Degraded Answer -->
+              <!-- 正常或降级回答内容区 -->
               <template v-else>
                 <el-alert
                   v-if="msg.status === 'degraded' || msg.verify?.action === 'degrade'"
@@ -188,7 +195,7 @@
                   :title="msg.verify?.banner || '部分内容依据较弱或发生降级，请点击引用卡片核对培养方案原文。'"
                 />
 
-                <!-- Cross-version Side-by-Side Compare View -->
+                <!-- 跨版本并列对比视图（按【20XX版】分栏渲染） -->
                 <div v-if="getCompareColumns(msg)" class="compare-grid">
                   <div
                     v-for="col in getCompareColumns(msg)!"
@@ -223,11 +230,11 @@
                   </div>
                 </div>
 
-                <!-- Standard Single-Version Answer -->
+                <!-- 标准单版本 Markdown 回答 -->
                 <div v-else class="answer-html" v-html="formatAnswerHtml(msg.content)" />
               </template>
 
-              <!-- Citation Cards (for non-compare or refusal with retrieved citations) -->
+              <!-- 原文溯源引用卡片区（非对比模式或带召回证据的拒答场景展示） -->
               <div
                 v-if="!getCompareColumns(msg) && msg.citations.length > 0"
                 class="citations-wrap"
@@ -253,7 +260,7 @@
                 </div>
               </div>
 
-              <!-- Verify & Debug Footer -->
+              <!-- 校验状态摘要栏与 Debug 明细展开控制 -->
               <div v-if="!msg.isStreaming && (msg.verify || msg.latency_ms)" class="msg-meta-bar">
                 <div class="meta-pills">
                   <el-tag v-if="msg.intent" size="small" type="info">意图: {{ msg.intent }}</el-tag>
@@ -336,7 +343,7 @@
         </div>
       </div>
 
-      <!-- Composer -->
+      <!-- 底部提问输入区（快捷个人学业问句 + 仅返回证据开关 + 输入框） -->
       <div class="composer-box">
         <div v-if="studentStore.creditSummary && studentStore.attachCreditToChat" class="quick-ask-bar">
           <span class="quick-ask-label">学业分析快捷问：</span>
@@ -387,6 +394,7 @@
       </div>
     </section>
 
+    <!-- 原文证据定位右侧抽屉 -->
     <EvidenceDrawer v-model:visible="drawerVisible" :chunk-id="drawerChunkId" />
   </div>
 </template>
@@ -403,6 +411,7 @@ import { useAdminStore } from '@/stores/admin'
 import { useStudentStore, type LocalSessionItem } from '@/stores/student'
 import type { CitationCard, SessionDetailResponse, VerifyPayload } from '@/types/api'
 
+/** 前端渲染用对话消息视图模型（补充流式阶段与折叠态字段） */
 interface UIMessage {
   localId: string
   role: 'user' | 'assistant'
@@ -429,6 +438,7 @@ interface UIMessage {
 const studentStore = useStudentStore()
 const adminStore = useAdminStore()
 
+// 对话消息、输入框、仅返回证据开关、流式状态与中止控制器
 const messages = ref<UIMessage[]>([])
 const questionInput = ref('')
 const includeEvidenceOnly = ref(false)
@@ -436,9 +446,11 @@ const streaming = ref(false)
 const msgScrollRef = ref<HTMLElement | null>(null)
 let abortCtrl: AbortController | null = null
 
+// 原文证据定位抽屉状态
 const drawerVisible = ref(false)
 const drawerChunkId = ref<number | null>(null)
 
+// 关联个人成绩后的学业分析快捷问句
 const personalPrompts = [
   {
     tag: '已修课程',
@@ -472,6 +484,7 @@ const personalPrompts = [
   },
 ]
 
+// 通用培养方案答辩演示快捷问句
 const demoPrompts = [
   {
     tag: '单课精准查询',
@@ -500,12 +513,14 @@ const demoPrompts = [
   },
 ]
 
+// 关联个人成绩且开启携带上下文时优先展示学业分析快捷问句
 const displayedPrompts = computed(() =>
   studentStore.creditSummary && studentStore.attachCreditToChat
     ? [...personalPrompts, ...demoPrompts.slice(0, 2)]
     : demoPrompts,
 )
 
+/** 视图更新后自动滚动消息容器到底部 */
 function scrollToBottom() {
   nextTick(() => {
     if (msgScrollRef.value) {
@@ -514,6 +529,7 @@ function scrollToBottom() {
   })
 }
 
+/** 拉取指定会话历史消息并映射为前端渲染模型 */
 async function loadSessionMessages(sessionKey: string) {
   try {
     const detail = await apiFetch<SessionDetailResponse>(`/api/chat/sessions/${sessionKey}`)
@@ -550,6 +566,7 @@ async function loadSessionMessages(sessionKey: string) {
   }
 }
 
+// 挂载时同步服务端会话列表并加载当前激活会话消息
 onMounted(async () => {
   await studentStore.loadServerSessions()
   await studentStore.ensureActiveSession()
@@ -558,22 +575,26 @@ onMounted(async () => {
   }
 })
 
+/** 切换专业时新建对应口径会话 */
 async function onMajorChange(newMajor: string) {
   messages.value = []
   await studentStore.createSessionForProfile(newMajor, studentStore.enrollmentYm)
 }
 
+/** 切换入学年月时重新映射方案版本并新建会话 */
 async function onYmChange(newYm: string | null) {
   if (!newYm) return
   messages.value = []
   await studentStore.createSessionForProfile(studentStore.major, newYm)
 }
 
+/** 手动发起空白新对话 */
 async function startNewSession() {
   messages.value = []
   await studentStore.createSessionForProfile(studentStore.major, studentStore.enrollmentYm)
 }
 
+/** 切换到指定历史会话并同步该会话保存的口径 */
 async function selectSession(item: LocalSessionItem) {
   studentStore.activeSessionKey = item.sessionKey
   studentStore.major = item.major
@@ -583,6 +604,7 @@ async function selectSession(item: LocalSessionItem) {
   await loadSessionMessages(item.sessionKey)
 }
 
+/** 删除历史会话；若删除当前会话则切换至剩余首条或清空画布 */
 async function removeSessionItem(sessionKey: string) {
   const wasActive = studentStore.activeSessionKey === sessionKey
   await studentStore.removeSession(sessionKey)
@@ -595,6 +617,7 @@ async function removeSessionItem(sessionKey: string) {
   }
 }
 
+/** 二次确认后一键清除当前账号在服务端与本地的全部成绩与会话数据 */
 async function handleWipePrivacy() {
   try {
     await ElMessageBox.confirm(
@@ -610,17 +633,20 @@ async function handleWipePrivacy() {
   }
 }
 
+/** 填入演示问句并立即发送 */
 function useDemoPrompt(q: string) {
   questionInput.value = q
   sendQuestion()
 }
 
+/** 中止当前进行中的 SSE 流式问答 */
 function abortStream() {
   abortCtrl?.abort()
   abortCtrl = null
   streaming.value = false
 }
 
+/** 发送提问并消费 SSE 6 类事件（meta / delta / verify / citations / refusal / done） */
 async function sendQuestion() {
   const q = questionInput.value.trim()
   if (!q || streaming.value) return
@@ -722,7 +748,7 @@ async function sendQuestion() {
           m.verify = data
           m.stageText = `断言校验：${data.action}`
           if (data.action === 'refuse') {
-            // Completely discard streamed text on verify refusal
+            // 校验阶段判定拒答时，彻底丢弃已流式输出的正文
             m.content = ''
             m.status = 'refused'
           } else if (data.action === 'degrade') {
@@ -739,7 +765,7 @@ async function sendQuestion() {
         },
         onRefusal(data) {
           const m = currentMsg()
-          // Replace bubble cleanly with refusal card
+          // 收到拒答事件时以拒答卡片文案覆盖气泡内容
           m.content = data.message
           m.refusal = data
           m.refusal_code = data.code
@@ -775,12 +801,14 @@ async function sendQuestion() {
   }
 }
 
+/** 跨版本并列对比分栏数据结构 */
 interface CompareCol {
   grade: number
   text: string
   citations: CitationCard[]
 }
 
+/** 解析回答中的【20XX版】标记；若命中两版及以上则拆分为双栏结构并归组引用卡片 */
 function getCompareColumns(msg: UIMessage): CompareCol[] | null {
   if (msg.status === 'refused') return null
   const regex = /【(20\d{2})版(?:培养方案)?】\s*\n?/g
@@ -799,15 +827,18 @@ function getCompareColumns(msg: UIMessage): CompareCol[] | null {
   return cols
 }
 
+/** 将问答 Markdown 文本安全渲染为 HTML */
 function formatAnswerHtml(text: string): string {
   return renderMarkdownHtml(text || '')
 }
 
+/** 打开右侧原文证据抽屉定位指定切片 */
 function openEvidence(chunkId: number) {
   drawerChunkId.value = chunkId
   drawerVisible.value = true
 }
 
+/** 事件委托：拦截回答正文中的 `.cite-sup` [n] 按钮点击并定位对应版本组的引用切片 */
 function handleCitationClickDelegate(ev: MouseEvent) {
   const target = ev.target as HTMLElement | null
   if (!target) return
@@ -839,6 +870,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 </script>
 
 <style scoped>
+/* 问答页整体双栏布局（左侧口径与会话栏 + 右侧消息流与输入框） */
 .chat-layout {
   display: flex;
   height: calc(100vh - 55px);
@@ -1113,6 +1145,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
   margin-bottom: 10px;
 }
 
+/* 助手回答区 Markdown 渲染样式（配合 utils/markdown.ts 输出类名） */
 .answer-html {
   font-size: 14px;
   line-height: 1.75;

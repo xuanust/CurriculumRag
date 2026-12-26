@@ -1,4 +1,17 @@
-"""CLI tool for offline ingestion, embedding, inspection, and verification (`python -m app.cli`)."""
+"""离线命令行工具（`python -m app.cli`）：用于培养方案入库、向量化、库表巡检、表格导出、基线导入与问答调试。
+
+职责：
+- 提供 `ingest-plans`、`ingest`、`embed`、`stats`、`export-table`、`import-baselines`、`ask` 子命令；
+- 在无 Web 服务情况下直接驱动解析入库、Embedding 与 `ChatPipeline` 端到端验证。
+
+输入/输出：
+- 输入：CLI 子命令参数、本地 PDF/DOCX/YAML 文件路径或提问文本；
+- 输出：控制台打印的 JSON/文本摘要及进程退出码（0 成功，非 0 失败）。
+
+上下游调用关系：
+- 上游：运维脚本、本地开发初始化或排障人员；
+- 下游：调用 `DocumentAdminService`、`discover_plans_in_docs`、`ChatPipeline`、`compute_corpus_hash` 及 ORM 模型。
+"""
 from __future__ import annotations
 
 import argparse
@@ -21,6 +34,7 @@ import yaml
 
 
 def _default_plans() -> list[dict]:
+    """发现 `docs/` 下待入库培养方案并补全缺失解析规则；无发现时回退至默认 2020/2024 软工方案。"""
     discovered = discover_plans_in_docs(REPO_ROOT / "docs", write_missing_rules=True)
     if discovered:
         return discovered
@@ -47,6 +61,7 @@ def _default_plans() -> list[dict]:
 
 
 def cmd_ingest_plans(no_embed: bool) -> int:
+    """批量注册并同步解析默认培养方案列表，按需执行向量化。"""
     admin = DocumentAdminService()
     factory = get_session_factory()
     db = factory()
@@ -77,6 +92,7 @@ def cmd_ingest_plans(no_embed: bool) -> int:
 
 
 def cmd_ingest(file_path: str, major: str | None, grade: int | None, doc_code: str | None, effective_ym: str | None, no_embed: bool) -> int:
+    """入库并解析单个 PDF/DOCX 培养方案文件，缺少元信息时尝试从文件名推断。"""
     settings = get_settings()
     admin = DocumentAdminService(settings=settings)
     p = Path(file_path).resolve()
@@ -114,6 +130,7 @@ def cmd_ingest(file_path: str, major: str | None, grade: int | None, doc_code: s
 
 
 def cmd_embed(force: bool) -> int:
+    """对待向量化（或 `--force` 下全部）切片调用 Embedding API 并写入 SQLite BLOB。"""
     admin = DocumentAdminService()
     if not admin.embed.available:
         print("Embed API key not configured (EMBED_API_KEY / DASHSCOPE_API_KEY)", file=sys.stderr)
@@ -128,6 +145,7 @@ def cmd_embed(force: bool) -> int:
 
 
 def cmd_stats() -> int:
+    """输出当前语料哈希、各文档切片/向量化/小计/课程/未解决异常统计及基线总数。"""
     db = get_session_factory()()
     try:
         docs = db.query(Document).order_by(Document.grade.asc()).all()
@@ -164,6 +182,7 @@ def cmd_stats() -> int:
 
 
 def cmd_export_table(doc_code: str, block_id: int | None) -> int:
+    """按文档编码导出结构化表格块 JSON，供人工核对解析结果。"""
     db = get_session_factory()()
     try:
         q = db.query(Block).join(Document, Block.document_id == Document.id).filter(
@@ -180,6 +199,7 @@ def cmd_export_table(doc_code: str, block_id: int | None) -> int:
 
 
 def cmd_import_baselines(file_path: str) -> int:
+    """从 YAML/JSON 文件批量导入培养方案模块学分基线。"""
     p = Path(file_path).resolve()
     raw = yaml.safe_load(p.read_text(encoding="utf-8"))
     entries = raw.get("items", raw) if isinstance(raw, dict) else raw
@@ -194,6 +214,7 @@ def cmd_import_baselines(file_path: str) -> int:
 
 
 def cmd_ask(question: str, major: str, grade: int | None, enrollment_ym: str | None) -> int:
+    """在命令行下以 debug 模式执行一次 `ChatPipeline.run_stream` 并逐条打印 SSE 事件。"""
     db = get_session_factory()()
     try:
         pipe = ChatPipeline()
@@ -216,6 +237,7 @@ def cmd_ask(question: str, major: str, grade: int | None, enrollment_ym: str | N
 
 
 def main() -> int:
+    """解析 CLI 子命令与参数并分派至对应处理函数。"""
     parser = argparse.ArgumentParser(description="CurriculumRAG v2 CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

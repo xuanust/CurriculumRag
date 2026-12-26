@@ -1,4 +1,17 @@
-"""Structured application exceptions and refusal message templates (Appendix B-5)."""
+"""结构化应用异常与标准拒答文案模板（附录 B-5）。
+
+职责：
+- 定义统一映射到 API JSON 错误信封的 `AppError`；
+- 集中维护问答门控与核验阶段的拒答码常量（`R_*`）及对应安全格式化模板。
+
+输入/输出：
+- 输入：错误码、提示信息、HTTP 状态码、扩展详情及模板填充参数；
+- 输出：可序列化的错误信封字典或面向用户的中文拒答文案。
+
+上下游调用关系：
+- 上游：`app.main` 异常处理器、认证/管理/对话路由、`Gatekeeper`、`ChatPipeline`；
+- 下游：纯标准库模块，无内部业务依赖。
+"""
 from __future__ import annotations
 
 import uuid
@@ -6,7 +19,7 @@ from typing import Any
 
 
 class AppError(Exception):
-    """Base application error mapped to §5.2 JSON error envelope."""
+    """统一业务异常，映射为 §5.2 约定的 JSON 错误信封格式。"""
 
     def __init__(
         self,
@@ -59,7 +72,7 @@ REFUSAL_TEMPLATES: dict[str, str] = {
 
 
 def format_refusal_message(code: str, **kwargs: Any) -> str:
-    """Render an Appendix B-5 refusal message safely."""
+    """安全渲染附录 B-5 拒答文案模板；缺少参数时自动回退为中性默认值。"""
     tpl = REFUSAL_TEMPLATES.get(code)
     if not tpl:
         return kwargs.get("message", "无法回答该问题，请核对后重试。")

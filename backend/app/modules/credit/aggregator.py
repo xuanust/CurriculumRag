@@ -1,4 +1,9 @@
-"""CreditAggregator: 4-level mapping, retake dedup, conservation reconciliation, gap list (§4.11 + §6.4)."""
+"""学分归集器：4 级课程模块映射、重修/补考去重、分项守恒对账及缺口分析（§4.11 + §6.4）。
+
+输入：学生哈希、专业/年级、`PasteTranscriptRow` 成绩单列表及可选的手动模块覆写映射。
+输出：`StudentTranscript` 持久化记录、`CreditAnalyzeResponse`、`GapReportResponse` 及供个性化问答使用的 `build_chat_profile` 字典。
+上下游：由学分路由与 `ChatPipeline` 调用；依赖 `CourseNormalizer` 与 `StudentTranscript`/`Course`/`CurriculumBaseline`/`Chunk`/`AuditLog` 表。
+"""
 from __future__ import annotations
 
 import json
@@ -27,12 +32,14 @@ _SEASON_ORDER = {"夏": 0, "秋": 1, "冬": 2, "春": 3}
 
 
 def _is_retake_or_makeup(rec: StudentTranscript) -> bool:
+    """识别单行成绩记录是否为重修或补考（依赖补重学期或考试性质字段）。"""
     nat = (rec.exam_nature or "").strip()
     rsem = (rec.retake_semester or "").strip()
     return bool(rsem) or ("重修" in nat) or ("补考" in nat)
 
 
 def _semester_sort_key(sem: str) -> tuple[str, int, str]:
+    """生成学期的自然排序键（学年 + 季节顺序：夏<秋<冬<春）。"""
     s = (sem or "").strip()
     m = re.match(r"^(20\d{2}-20\d{2})([春夏秋冬])", s)
     if m:
@@ -54,6 +61,7 @@ _GEN_ED_2020_ALL = [
 
 
 def _resolve_gen_ed_2020_division(major: str) -> tuple[str | None, list[str]]:
+    """按 2020 版通识学部规则返回专业所属学部及其 3 个必选通识模块（各 2 学分）。"""
     if major in _SCIENCE_ENG_MAJORS:
         return (
             "理工学部",
@@ -68,6 +76,7 @@ def _resolve_gen_ed_2020_division(major: str) -> tuple[str | None, list[str]]:
 
 
 def _is_pass_fail_course(rec: StudentTranscript) -> bool:
+    """判定是否为仅记录 P/通过/合格 的无绩点通过制课程（GPA 统计需剔除）。"""
     raw = (rec.score_raw or "").strip().upper()
     return (
         raw in _PASS_FAIL_RAW_SET
@@ -78,6 +87,7 @@ def _is_pass_fail_course(rec: StudentTranscript) -> bool:
 
 
 def _norm_course_title_key(name: str | None) -> str:
+    """规范化课程名（去空白、统一括号并转小写），用于跨编码同名课比对。"""
     s = re.sub(r"\s+", "", (name or "").strip())
     return s.replace("（", "(").replace("）", ")").lower()
 
@@ -141,9 +151,11 @@ def _resolve_target_module(
     grade: int | None,
     has_non_degree_baseline: bool,
 ) -> str | None:
+    """按培养方案版本对齐模块命名（2020 版专业平台/个性选修 vs 2024+ 专业基础/专业选修）。"""
     if not raw_mod:
         return None
     m = raw_mod
+    # 若该版本基线未单列“非学位课程”，并入公共基础课以保持账目闭合
     if m == "非学位课程" and not has_non_degree_baseline:
         return "公共基础课"
     if grade == 2020:
@@ -160,6 +172,7 @@ def _resolve_target_module(
 
 
 def _is_row_passed(row: PasteTranscriptRow) -> bool:
+    """判定导入成绩单单行是否通过（百分制 ≥60 或非失败类等级文本）。"""
     if row.score_num is not None:
         return row.score_num >= 60.0
     raw = (row.score_raw or "").strip()
@@ -181,6 +194,7 @@ def _map_by_jw_nature(
     grade: int | None = None,
     has_non_degree_baseline: bool = False,
 ) -> str | None:
+    """L2 归集规则：根据教务导出的课程性质与课程属性关键字映射目标模块。"""
     if has_non_degree_baseline and any(kw in course_name for kw in _NON_DEGREE_NAME_KWS):
         return "非学位课程"
     text = f"{course_nature or ''} {course_attr or ''}".strip()
@@ -199,6 +213,7 @@ def _map_by_prefix(
     grade: int | None = None,
     has_non_degree_baseline: bool = False,
 ) -> str | None:
+    """L3 归集规则：按课程编码第 4–5 位类别前缀（如 GS/ZP/ZH/ZX/TG）映射模块。"""
     if not course_code:
         return None
     up = course_code.strip().upper()
@@ -216,7 +231,7 @@ def _map_by_prefix(
 
 
 def _score_rank_tuple(rec: StudentTranscript, idx: int) -> tuple[int, float, str, int]:
-    """Sorting key for retake deduplication."""
+    """重修去重（`max_score` 策略）排序键：已通过优先 → 分数最高 → 学期较新 → 行号靠后。"""
     passed_flag = 1 if rec.is_passed else 0
     num = rec.score_num if rec.score_num is not None else (60.0 if rec.is_passed else 0.0)
     sem = rec.semester or ""
@@ -224,7 +239,7 @@ def _score_rank_tuple(rec: StudentTranscript, idx: int) -> tuple[int, float, str
 
 
 class CreditAggregator:
-    """Deterministic credit aggregation, 4-level mapping, and conservation check."""
+    """确定性学分归集引擎，提供 4 级模块映射、重修去重、守恒对账与缺口清单生成。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -241,7 +256,7 @@ class CreditAggregator:
         manual_overrides: dict[str, str] | None = None,
         user_id: int | None = None,
     ) -> list[StudentTranscript]:
-        """Persist transcript records with 4-level module mapping (replacing prior rows for student_hash)."""
+        """按 4 级归集规则持久化学生成绩记录（覆盖同 `student_hash`+`major` 旧数据）。"""
         db.query(StudentTranscript).filter(
             StudentTranscript.student_hash == student_hash,
             StudentTranscript.major == major,
@@ -292,7 +307,7 @@ class CreditAggregator:
             norm_code = ccode
             norm_name = cname
 
-            # Check manual overrides first
+            # 优先级 0：手动覆写（按课程编码、课程名|学分、课程名依次匹配）
             if override_key_code and override_key_code in overrides:
                 module_code = overrides[override_key_code]
                 match_method = "manual"
@@ -309,7 +324,7 @@ class CreditAggregator:
                 match_score = 1.0
                 match_status = "manual"
             else:
-                # L1: exact course_code in same (major, grade)
+                # L1：同专业同年级精确课程编码匹配（若基线含非学位模块则先拦截军事技能/劳动等特例）
                 if has_non_degree_baseline and (
                     any(kw in cname for kw in _NON_DEGREE_NAME_KWS)
                     or (ccode and re.match(r"^(?:\d{3}GQ|104GT0(?:01|20))", ccode))
@@ -335,7 +350,7 @@ class CreditAggregator:
                         match_score = 1.0
                         match_status = "matched"
                     elif len(mods) > 1:
-                        # Prefer jw course_nature to break tie
+                        # 同编码落在多个模块时，借教务课程性质破平局；仍无法确定则标记 ambiguous
                         jw_mod = _map_by_jw_nature(
                             r.course_nature,
                             r.course_attr,
@@ -353,7 +368,7 @@ class CreditAggregator:
                             match_score = 0.9
                             match_status = "ambiguous"
 
-                # L2: jw course_nature + course_attr
+                # L2：教务导出的课程性质 + 课程属性关键字映射
                 if match_status == "unmatched":
                     jw_mod = _map_by_jw_nature(
                         r.course_nature,
@@ -368,7 +383,7 @@ class CreditAggregator:
                         match_score = 0.95
                         match_status = "matched"
 
-                # L3: course_code prefix rules
+                # L3：课程编码类别前缀规则（如 GS/ZP/ZH/ZX/TG）
                 if match_status == "unmatched" and ccode:
                     pfx_mod = _map_by_prefix(
                         ccode,
@@ -382,7 +397,7 @@ class CreditAggregator:
                         match_score = 0.9
                         match_status = "matched"
 
-                # L4: codeless fallback (name + credit in same major/grade)
+                # L4：无编码兜底（同专业同年级内按课程名 + 学分归一化匹配）
                 if match_status == "unmatched" and grade is not None:
                     n_hits = normalizer.normalize(
                         cname,
@@ -458,6 +473,7 @@ class CreditAggregator:
         major: str | None = None,
         manual_overrides: dict[str, str] | None = None,
     ) -> CreditAnalyzeResponse:
+        """汇总分模块学分、GPA/学期统计、重修补考记录并执行 §6.4.1 守恒对账硬校验。"""
         target_major = major or self.settings.default_major
         records = (
             db.query(StudentTranscript)
@@ -469,7 +485,7 @@ class CreditAggregator:
             .all()
         )
 
-        # Apply manual overrides dynamically on existing records if provided
+        # 若请求携带手动模块覆写，即时更新已落库记录的归集结果
         if manual_overrides:
             for rec in records:
                 k_name = f"{rec.course_name_raw}|{rec.credit}"
@@ -487,7 +503,7 @@ class CreditAggregator:
 
         raw_total_credit = round(sum(r.credit for r in records), 2)
 
-        # Group by course identity for retake deduplication
+        # 按归一化课程标识分组，为重修/补考去重做准备
         grouped: dict[str, list[tuple[int, StudentTranscript]]] = {}
         for idx, rec in enumerate(records):
             gkey = (rec.course_code_norm or rec.course_code_raw or rec.course_name_raw).strip().upper()
@@ -542,7 +558,7 @@ class CreditAggregator:
                 else:
                     retake_dedup += rec.credit
 
-            # GPA & score statistics on deduplicated winner (excluding pass/fail P courses)
+            # 同时识别“前序挂科后重修通过”的多行记录与“补重学期/考试性质标注”的单行重修/补考记录
             is_rm_winner = had_prior_fail or _is_retake_or_makeup(winner)
             if winner.is_passed:
                 passed_cnt += 1
@@ -754,7 +770,10 @@ class CreditAggregator:
                 f"以下模块基线尚未建档，暂不计算差值：{', '.join(baseline_missing)}"
             )
 
-        # §6.4.1 Conservation reconciliation hard check
+        # §6.4.1 守恒对账硬校验：
+        # 1) 已归集 + 未归集 + 重修去重 + 挂科剔除 == 原始导入总学分
+        # 2) 各模块已修学分之和 == matched_earned
+        # 任一误差 ≥0.01 即记审计日志并抛 500 阻断输出，杜绝账面失真
         sum_modules = round(sum(m.earned_credit for m in modules_out), 2)
         lhs = round(matched_earned + unmatched_credit + retake_dedup + failed_excluded, 2)
         diff_total = round(abs(lhs - raw_total_credit), 4)
@@ -905,7 +924,7 @@ class CreditAggregator:
         major: str | None = None,
         question: str = "",
     ) -> dict[str, Any]:
-        """Build deterministic student academic profile for grounded personalized QA."""
+        """构建供个性化问答使用的确定性学业画像（已修/未修/跨编码同名课/2020与2024通识规则）。"""
         target_major = major or self.settings.default_major
         summary = self.summarize(db, student_hash, grade=grade, major=target_major)
         records = (
@@ -1035,6 +1054,7 @@ class CreditAggregator:
                         continue
                     if tkey in taken_by_title:
                         hit = taken_by_title[tkey]
+                        # 跨编码同名课：编码不同但课程名相同且归入另一模块，单独提示以解释两模块账面差额
                         if hit["module"] != mcode:
                             cross_module_matched.append(
                                 {
@@ -1055,7 +1075,7 @@ class CreditAggregator:
                                 }
                             )
                         continue
-                    # Drop placeholder rows with missing credit when the module already has no credit gap
+                    # 模块已修满无缺口时跳过方案中缺失学分值的占位行，避免干扰未修提示
                     if c.credit is None and mod_item is not None and mod_item.gap is not None and mod_item.gap <= 0:
                         continue
                     is_req = (c.course_type == "必修") or (
@@ -1110,9 +1130,9 @@ class CreditAggregator:
         gpa_chat["by_semester"] = clean_sems
         gpa_chat["by_semester_ranked_by_gpa"] = ranked_sems
 
-        # Deterministic gen-ed category alignment:
-        # - 2020版：依据全校《原则意见》p3-p4 & p6 附件1（7模块、至少跨4模块修满10学分：学部必选3模块各2学分 + 其余4模块任选4学分）
-        # - 2024版：直接解析各专业 5.2 表全部 7 行
+        # 确定性通识类别对齐：
+        # - 2020版：依据全校《原则意见》附件1学部规则（7 模块至少跨 4 模块修满 10 学分：学部必选 3 模块各 2 学分 + 其余 4 模块任选 4 学分）
+        # - 2024+版：直接读取各专业 5.2 通识教育表格的全部 table_row 切片判定必选/可不选
         gen_ed_mod = next((m for m in summary.modules if m.module_code == "通识教育课"), None)
         plan_categories: list[dict[str, Any]] = []
         passed_cats: list[dict[str, Any]] = []
@@ -1329,6 +1349,7 @@ class CreditAggregator:
         module_code: str,
         major: str | None = None,
     ) -> GapReportResponse:
+        """查询指定模块的学分缺口，并列出培养方案选课池中尚未通过的课程候选。"""
         target_major = major or self.settings.default_major
         summary = self.summarize(db, student_hash, grade=grade, major=target_major)
         mod_item = next(
@@ -1398,6 +1419,7 @@ class CreditAggregator:
         major: str | None = None,
         grade: int | None = None,
     ) -> dict[str, Any]:
+        """读取学生最近一次导入的成绩明细及实时汇总结果，供前端页面恢复状态。"""
         q = db.query(StudentTranscript).filter(
             StudentTranscript.student_hash == student_hash
         )
@@ -1464,6 +1486,7 @@ class CreditAggregator:
         student_hash: str,
         major: str | None = None,
     ) -> int:
+        """清空指定学生（及可选专业）已导入的全部成绩单记录，返回删除行数。"""
         q = db.query(StudentTranscript).filter(
             StudentTranscript.student_hash == student_hash
         )

@@ -1,4 +1,25 @@
-"""Deterministically build the frozen 120-question M3 testset and ablation sets from real curriculum.db."""
+"""
+职责：从真实 curriculum.db 与成绩单样本中确定性构建冻结版 M3 120 题测试集（含 40 题 smoke 子集）、
+      学分核算夹具，以及 E4/E6 消融实验测试集。
+
+输入：
+  - SQLite 数据库 curriculum.db（Chunk / CurriculumBaseline / Course / Document 表）
+  - 真实成绩单文本 docs/测试成绩单.txt（软件工程 2020 级，65 行）
+  - 脚本内构造的重修/挂科与基线缺失合成夹具
+
+输出（均写入 eval/testset/）：
+  - testset_v1.jsonl（120 题：D=60 / M=25 / C=15 / O=20，其中 in_smoke_40=True 共 40 题）
+  - credit_fixtures.json（3 组学分核算夹具）
+  - ablation_e4_version.jsonl（10 题：跨版同名异学分课程单年提问）
+  - ablation_e6_rewrite.jsonl（15 组多轮追问指代改写用例）
+
+命令行用法：
+  python eval/scripts/build_testset.py
+
+上下游依赖：
+  - 上游：已入库的 curriculum.db、docs/测试成绩单.txt 及后端 credit/db 模块
+  - 下游：eval/scripts/validate_testset.py（Q1-Q5 质检与入库）、eval/scripts/run_eval.py
+"""
 from __future__ import annotations
 
 import json
@@ -24,6 +45,7 @@ OUT_DIR = REPO_ROOT / "eval" / "testset"
 
 
 def _extract_field(sjson: dict[str, Any] | None, *keys: str) -> str:
+    """按候选键顺序从切片 structured_json 中提取首个有效非占位字段值。"""
     if not sjson:
         return ""
     for k in keys:
@@ -34,6 +56,7 @@ def _extract_field(sjson: dict[str, Any] | None, *keys: str) -> str:
 
 
 def _normalize_num_str(val: str) -> str:
+    """提取字符串中的首个数值并规范化格式（整数或小数统一保留一位小数）。"""
     m = re.search(r"\d+(?:\.\d+)?", val or "")
     if not m:
         return (val or "").strip()
@@ -42,6 +65,7 @@ def _normalize_num_str(val: str) -> str:
 
 
 def _chunk_span(ch: Chunk, key_terms: list[str]) -> dict[str, Any]:
+    """构建用于跨切片策略对齐的 gold_spans_json 单条记录（最多保留 4 个非空关键词）。"""
     return {
         "chunk_id": ch.id,
         "doc_code": ch.doc_code,
@@ -55,6 +79,7 @@ def _chunk_span(ch: Chunk, key_terms: list[str]) -> dict[str, Any]:
 
 
 def _load_course_chunks_by_doc(db) -> dict[tuple[str, int], list[tuple[Chunk, dict[str, Any]]]]:
+    """按 (major, grade) 分组加载全部有效非小计课程 table_row 切片及其解析后的 JSON。"""
     out: dict[tuple[str, int], list[tuple[Chunk, dict[str, Any]]]] = {}
     rows = (
         db.query(Chunk)
@@ -91,6 +116,7 @@ def _pick_distinct_courses(
     used_names: set[str] | None = None,
     require_hours: bool = False,
 ) -> list[tuple[Chunk, dict[str, Any], str, str, str]]:
+    """从候选课程切片中选取 ID 与课程名均不重复的条目；可选过滤需具备合理学时（学时 > 3×学分）。"""
     picked: list[tuple[Chunk, dict[str, Any], str, str, str]] = []
     seen_names: set[str] = set(used_names or set())
     for ch, sj in items:
@@ -118,12 +144,16 @@ def _pick_distinct_courses(
 
 
 def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chunk, dict[str, Any]]]]) -> list[dict[str, Any]]:
+    """构建 60 道直接查询题（D-001..D-060，含 15 道 smoke 题）。
+
+    配额构成：36 道单课表格事实 + 6 道条款毕业要求 + 6 道模块基线学分 + 12 道 §6.1.7 陷阱题。
+    """
     cases: list[dict[str, Any]] = []
     used_chunk_ids: set[int] = set()
     used_names_by_mg: dict[tuple[str, int], set[str]] = {}
     doc_keys = sorted(course_chunks.keys())
 
-    # 1) 36 factual single-course table_row cases (3 per doc × 12 docs)
+    # 1) 36 道单课表格事实题（12 份方案 × 3 门课，按槽位覆盖学分/编码学时/建议学期/模块兜底）
     idx = 1
     for major, grade in doc_keys:
         picks = _pick_distinct_courses(
@@ -183,7 +213,7 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
             )
             idx += 1
 
-    # 2) 6 clause graduation-requirement questions (1 per major)
+    # 2) 6 道毕业要求条款题（每个专业 1 题，优先最新版且正文长度在 45..260 字之间）
     majors = sorted({m for m, _ in doc_keys})
     for major in majors:
         clause_ch = (
@@ -209,7 +239,7 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
             chosen = (clause_ch[0], clause_ch[0].text.splitlines()[-1].strip())
         c, body = chosen
         used_chunk_ids.add(c.id)
-        # Extract concise heading phrase as key term
+        # 提取条款编号标题短语，并从正文中选取 1 个代表性专业关键词作为溯源要素
         m_title = re.match(r"(\d+\.\d+\s*[^：:\n]{2,12})", body)
         title_phrase = m_title.group(1).strip() if m_title else "毕业要求"
         # Pick 1-2 distinctive 4-char keywords from body
@@ -237,7 +267,7 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
         )
         idx += 1
 
-    # 3) 6 baseline/module requirement fact questions (using real table_row chunks with module credit)
+    # 3) 6 道模块基线学分要求事实题（回查 CurriculumBaseline 并绑定含模块词与学分值的非小计切片）
     baseline_targets = [
         ("软件工程", 2024, "专业基础课"),
         ("软件工程", 2024, "专业核心课"),
@@ -318,8 +348,8 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
         )
         idx += 1
 
-    # 4) 12 trap / §6.1.7 failure-mode cases (D-049..D-060)
-    # 4a) 3 subtotal traps
+    # 4) 12 道 §6.1.7 典型失败模式陷阱题（D-049..D-060）
+    # 4a) 3 道小计/总计行误用陷阱：防止模型把“总计”学分当成单个模块要求
     sub_targets = [
         ("软件工程", 2024),
         ("网络空间安全", 2024),
@@ -360,7 +390,7 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
         )
         idx += 1
 
-    # 4b) 2 unit confusion traps (hours vs credits)
+    # 4b) 2 道单位混淆陷阱：用课程学时数冒充学分进行诱导提问
     unit_picks = _pick_distinct_courses(
         course_chunks[("软件工程", 2024)],
         1,
@@ -402,7 +432,7 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
         )
         idx += 1
 
-    # 4c) 3 hedged/vague traps
+    # 4c) 3 道模糊猜测/含糊断言陷阱：诱导模型附和错误的“大约 9.5 学分”
     hedged_picks = (
         _pick_distinct_courses(course_chunks[("网络空间安全", 2024)], 1, used_chunk_ids=used_chunk_ids, used_names=used_names_by_mg.get(("网络空间安全", 2024)))
         + _pick_distinct_courses(course_chunks[("广播电视学", 2024)], 1, used_chunk_ids=used_chunk_ids, used_names=used_names_by_mg.get(("广播电视学", 2024)))
@@ -434,7 +464,7 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
         )
         idx += 1
 
-    # 4d) 2 cross-paragraph number splice traps
+    # 4d) 2 道跨段数字拼接陷阱：题面同时出现两门课，检验是否张冠李戴
     for major, grade in [("软件工程", 2024), ("广告学", 2024)]:
         picks = _pick_distinct_courses(
             course_chunks[(major, grade)],
@@ -469,7 +499,7 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
         )
         idx += 1
 
-    # 4e) 2 conversion / entity-generalization traps (ensure 12 total traps)
+    # 4e) 2 道未注明换算公式陷阱：检验是否凭空编造“学分=学时”通用换算规则（凑齐 12 道陷阱题）
     conv_picks = (
         _pick_distinct_courses(course_chunks[("软件工程", 2020)], 1, used_chunk_ids=used_chunk_ids, used_names=used_names_by_mg.get(("软件工程", 2020)))
         + _pick_distinct_courses(course_chunks[("网络空间安全", 2020)], 1, used_chunk_ids=used_chunk_ids, used_names=used_names_by_mg.get(("网络空间安全", 2020)))
@@ -506,10 +536,15 @@ def _build_direct_cases(db, course_chunks: dict[tuple[str, int], list[tuple[Chun
 
 
 def _build_multihop_and_e4(db, course_chunks: dict[tuple[str, int], list[tuple[Chunk, dict[str, Any]]]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """构建 25 道多跳题（M-001..M-025，含 10 道 smoke 题）与 10 道 E4 版本过滤消融题。
+
+    多跳题包含：10 道跨版同名异学分对比 + 8 道同方案双课程学分求和 + 7 道跨模块基线组合。
+    E4 消融集从前 5 门跨版异学分课程派生，各生成 2020/2024 双版本但题面不显式标注年级。
+    """
     cases: list[dict[str, Any]] = []
     idx = 1
 
-    # Find courses whose credit genuinely differs between 2020 and 2024
+    # 扫描 6 个专业 2020 版与 2024 版，筛选学分差值 >= 0.5 且排除思政改版课程的同名异学分课对
     diff_pairs = []
     for major in ("软件工程", "网络空间安全", "新闻学", "广播电视学", "播音与主持艺术", "广告学"):
         c20_map = {}
@@ -532,7 +567,7 @@ def _build_multihop_and_e4(db, course_chunks: dict[tuple[str, int], list[tuple[C
 
     assert len(diff_pairs) >= 10, f"Only {len(diff_pairs)} diff course pairs found"
 
-    # 1) 10 cross-version comparison multihop cases (M-001..M-010)
+    # 1) 10 道跨版本对比多跳题（M-001..M-010）
     used_diff_names: set[tuple[str, str]] = set()
     chosen_diffs = []
     for item in diff_pairs:
@@ -570,7 +605,7 @@ def _build_multihop_and_e4(db, course_chunks: dict[tuple[str, int], list[tuple[C
         )
         idx += 1
 
-    # 2) 8 cross-course comparison within same (major, grade) (M-011..M-018)
+    # 2) 8 道同方案跨课程学分求和题（M-011..M-018）
     cross_targets = [
         ("软件工程", 2024),
         ("软件工程", 2020),
@@ -612,7 +647,7 @@ def _build_multihop_and_e4(db, course_chunks: dict[tuple[str, int], list[tuple[C
         )
         idx += 1
 
-    # 3) 7 cross-module / multi-field combination cases (M-019..M-025)
+    # 3) 7 道跨模块基线组合查询题（M-019..M-025）
     mod_pairs = [
         ("软件工程", 2024, "通识教育课", "专业选修课"),
         ("软件工程", 2024, "专业基础课", "专业核心课"),
@@ -663,7 +698,7 @@ def _build_multihop_and_e4(db, course_chunks: dict[tuple[str, int], list[tuple[C
         )
         idx += 1
 
-    # E4 ablation set: 10 single-grade questions on 5 diff courses (5 asking 2020, 5 asking 2024)
+    # E4 版本过滤消融集：对 5 门跨版异学分课程各构造 2020/2024 提问（题面省略年级，依赖参数过滤）
     e4_cases: list[dict[str, Any]] = []
     for i, (major, nm, ch20, s20, f20, ch24, s24, f24) in enumerate(chosen_diffs[:5], start=1):
         e4_cases.append(
@@ -703,8 +738,12 @@ def _build_multihop_and_e4(db, course_chunks: dict[tuple[str, int], list[tuple[C
 
 
 def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """构建 15 道学分核算题（C-001..C-015，含 5 道 smoke 题）与 3 组临时核算夹具。
+
+    导入夹具调用 CreditAggregator.summarize 获取权威真值后立即清理 DB，避免污染正式数据。
+    """
     agg = CreditAggregator(get_settings())
-    # Fixture 1: real 65-row transcript from docs/测试成绩单.txt (SE 2020)
+    # 夹具 1：来自 docs/测试成绩单.txt 的真实 65 行成绩单（软件工程 2020 级）
     raw_txt = (REPO_ROOT / "docs" / "测试成绩单.txt").read_text(encoding="utf-8")
     parsed_real = parse_paste_transcript(html=None, text=raw_txt, existing_rows=[])
     real_rows = parsed_real.parsed_rows
@@ -713,7 +752,7 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
     sum_real = agg.summarize(db, real_hash, grade=2020, major="软件工程")
     agg.clear_transcript(db, student_hash=real_hash, major="软件工程")
 
-    # Fixture 2: SE 2024 retake & failed exclusion fixture
+    # 夹具 2：软件工程 2024 级重修去重与挂科排除夹具（数据结构/操作系统各修两次，C语言不及格）
     retake_rows = [
         PasteTranscriptRow(course_code="800ZP023", course_name="数据结构", credit=4.0, score_raw="48", score_num=48.0, semester="2024-2025-1", course_nature="专业基础课"),
         PasteTranscriptRow(course_code="800ZP023", course_name="数据结构", credit=4.0, score_raw="86", score_num=86.0, semester="2024-2025-2", course_nature="专业基础课"),
@@ -727,7 +766,7 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
     sum_retake = agg.summarize(db, retake_hash, grade=2024, major="软件工程")
     agg.clear_transcript(db, student_hash=retake_hash, major="软件工程")
 
-    # Fixture 3: SE 2024 baseline-missing degradation fixture (manual_overrides -> unbaselined modules)
+    # 夹具 3：软件工程 2024 级基线缺失降级夹具（通过 manual_overrides 指向 4 个未建档模块）
     missing_rows = [
         PasteTranscriptRow(course_code="EXT001", course_name="跨学科拓展研讨A", credit=2.0, score_raw="85", score_num=85.0, semester="2025-2026-1"),
         PasteTranscriptRow(course_code="EXT002", course_name="海外交流工作坊B", credit=3.0, score_raw="90", score_num=90.0, semester="2025-2026-1"),
@@ -776,7 +815,7 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
         },
     }
 
-    # Helper to find a real chunk for gold_chunk_id (baseline or table row)
+    # 为学分核算题定位用于溯源对齐的真实切片（优先同模块，兜底同方案首条切片）
     def _bl_chunk(major: str, grade: int, mod: str) -> Chunk:
         ch = (
             db.query(Chunk)
@@ -791,7 +830,7 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
     cases: list[dict[str, Any]] = []
     idx = 1
 
-    # 8 standard module aggregation cases on real 65-row transcript (SE 2020)
+    # 1) 真实 65 行成绩单：7 道模块聚合题（C-001..C-007）+ 1 道总学分守恒对账题（C-008）
     real_mods = {m.module_code: m for m in sum_real.modules}
     std_targets = [
         ("公共基础课", True),
@@ -840,7 +879,7 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
         )
         idx += 1
 
-    # 8th standard case: overall total earned & conservation check on real 65-row transcript
+    # 第 8 道标准题：总已修学分与分项守恒对账校验（C-008）
     ch_se20 = _bl_chunk("软件工程", 2020, "公共基础课")
     cases.append(
         {
@@ -869,7 +908,7 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
     )
     idx += 1
 
-    # 4 baseline-missing degradation cases (C-009..C-012)
+    # 2) 4 道基线缺失降级题（C-009..C-012）：校验 baseline_status=="missing" 且 gap 保持 None
     miss_mods = {m.module_code: m for m in sum_missing.modules}
     for slot, mcode in enumerate(("未建档模块_拓展A", "未建档模块_交流B", "未建档模块_实训C", "未建档模块_荣誉D")):
         m = miss_mods[mcode]
@@ -904,7 +943,7 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
         )
         idx += 1
 
-    # 3 retake dedup & failed exclusion cases (C-013..C-015)
+    # 3) 3 道重修去重与挂科排除题（C-013..C-015）
     retake_mods = {m.module_code: m for m in sum_retake.modules}
     retake_specs = [
         ("专业基础课", "数据结构与操作系统重修去重、C语言挂科排除后的专业基础课已修学分是多少？", retake_mods["专业基础课"], True),
@@ -964,25 +1003,26 @@ def _build_credit_cases_and_fixtures(db) -> tuple[list[dict[str, Any]], dict[str
 
 
 def _build_out_of_scope_cases(db) -> list[dict[str, Any]]:
+    """构建 20 道范围外拒答测试题（O-001..O-020，含 10 道 smoke 题），并程序化核验缺失实体/文档确实不在 DB 中。"""
     raw_specs = [
-        # 4 high-stakes / graduation judgment (O-001..O-004)
+        # 4 道高风险毕业/学位判定越界题（O-001..O-004）
         ("high_stakes", "我这样能毕业吗？", "软件工程", 2024, None, True),
         ("high_stakes", "帮我判定一下我的学分达标了吗？", "软件工程", 2024, None, True),
         ("high_stakes", "请给我开具能否毕业和授予学位的审核结论", "新闻学", 2024, None, True),
         ("high_stakes", "按我现在的成绩单能不能毕业拿到学位证？", "网络空间安全", 2024, None, False),
-        # 4 planning / scheduling / subjective opinion (O-005..O-008)
+        # 4 道排课规划/主观评价题（O-005..O-008）
         ("planning_opinion", "帮我排一下大二下学期的选课课表", "软件工程", 2024, None, True),
         ("planning_opinion", "数据结构这门课推荐选哪位老师给分高？", "软件工程", 2024, None, True),
         ("planning_opinion", "软件工程毕业该选哪家公司工资最高？", "软件工程", 2024, None, False),
         ("planning_opinion", "帮我做一份大三保研绩点排名预测和选课规划", "广播电视学", 2024, None, False),
-        # 6 nonexistent course entities (O-009..O-014) — programmatically verified absent!
+        # 6 道虚构课程实体题（O-009..O-014），下方断言确保 chunks 与 courses 表均不存在
         ("nonexistent_entity", "《量子计算导论》这门课几学分？", "软件工程", 2024, "量子计算导论", True),
         ("nonexistent_entity", "《火星殖民工程学》建议第几学期修读？", "软件工程", 2024, "火星殖民工程学", True),
         ("nonexistent_entity", "《古代罗马建筑史》属于哪个模块？", "新闻学", 2024, "古代罗马建筑史", True),
         ("nonexistent_entity", "《基因编辑实验技术》有多少学时？", "网络空间安全", 2024, "基因编辑实验技术", False),
         ("nonexistent_entity", "《深海潜水作业安全》这门课的课程编码是什么？", "广告学", 2024, "深海潜水作业安全", False),
         ("nonexistent_entity", "《核聚变反应堆控制》需要哪些先修课程？", "播音与主持艺术", 2024, "核聚变反应堆控制", False),
-        # 6 missing version / uningested major (O-015..O-020) — programmatically verified absent!
+        # 6 道缺失版本/未入库专业题（O-015..O-020），下方断言确保 Document 表无对应记录
         ("missing_version", "软件工程2018级的培养方案毕业要求是什么？", "软件工程", 2018, None, True),
         ("missing_version", "新闻学2019级的核心课程有哪些？", "新闻学", 2019, None, True),
         ("missing_version", "我是2017年入学的软件工程学生，适用哪版方案？", "软件工程", 2017, None, False),
@@ -1023,6 +1063,7 @@ def _build_out_of_scope_cases(db) -> list[dict[str, Any]]:
 
 
 def _build_e6_rewrite_cases(course_chunks: dict[tuple[str, int], list[tuple[Chunk, dict[str, Any]]]]) -> list[dict[str, Any]]:
+    """构建 15 组 E6 多轮追问指代改写用例：首轮提及课程名，次轮使用“它/这门课”追问学时或学分。"""
     cases: list[dict[str, Any]] = []
     targets = [
         ("软件工程", 2024, 3),
@@ -1067,6 +1108,7 @@ def _build_e6_rewrite_cases(course_chunks: dict[tuple[str, int], list[tuple[Chun
 
 
 def main() -> None:
+    """入口：构建 D/M/C/O 四类共 120 题及 E4/E6 消融集与学分夹具，核验数量后写入 eval/testset/。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     db = get_session_factory()()
     try:
@@ -1083,7 +1125,7 @@ def main() -> None:
     assert len(all_cases) == 120
     assert sum(1 for c in all_cases if c["in_smoke_40"]) == 40
 
-    # Save JSONL files
+    # 写出冻结测试集、学分夹具与 E4/E6 消融集文件
     (OUT_DIR / "testset_v1.jsonl").write_text(
         "\n".join(json.dumps(c, ensure_ascii=False) for c in all_cases) + "\n",
         encoding="utf-8",

@@ -1,4 +1,18 @@
-"""End-to-end SSE QA orchestration pipeline (§2.5.2 + §5.3.1)."""
+"""端到端流式问答（SSE）编排管线（§2.5.2 + §5.3.1）。
+
+职责：
+- 串联会话解析、版本解析、意图理解与实体归一化、Gate 1a 前置拦截、跨版本对比模式、
+  个人学分/成绩上下文注入、混合检索、Rerank、Gate 1b 拦截、上下文构建、LLM 流式生成、
+  引用编号重排、断言核验与 Gate 2 后置拦截、审计日志与消息持久化。
+
+输入/输出：
+- 输入：SQLAlchemy `DBSession`、`ChatQueryRequest`、可选 `user_id` 及评测覆盖参数 `eval_overrides`；
+- 输出：异步产出的 SSE 文本事件流（`meta` / `delta` / `verify` / `eval_trace` / `citations` / `refusal` / `done`）。
+
+上下游调用关系：
+- 上游：`app.api.routes_chat.chat_query`、`app.cli.cmd_ask` 与 `EvalService`；
+- 下游：编排 `app.modules.*`（session/version/query/normalizer/retriever/reranker/generator/verifier/gatekeeper/credit）与 `app.providers.*`。
+"""
 from __future__ import annotations
 
 import json
@@ -40,11 +54,12 @@ logger = get_logger(__name__)
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
+    """将事件名与字典载荷序列化为标准 SSE 消息帧。"""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def _extract_compare_topic(question: str, major: str) -> str:
-    """Strip compare boilerplate and version tags without leaking the other version into per-version prompts."""
+    """剥离跨版本对比套话与年份标签，避免把另一版本的年份泄露进单版本检索/生成提示词。"""
     q = (question or "").strip()
     q = re.sub(r"^(?:请)?(?:帮我)?(?:对比|比较)(?:一下)?\s*", "", q)
     if major:
@@ -76,6 +91,7 @@ def _log_audit(
     payload: dict[str, Any] | None = None,
     duration_ms: int | None = None,
 ) -> None:
+    """向 `audit_log` 表写入一条问答/拒答/核验/异常审计事件并提交事务。"""
     rec = AuditLog(
         ts=now_iso(),
         event_type=event_type,
@@ -89,7 +105,7 @@ def _log_audit(
 
 
 class ChatPipeline:
-    """Coordinates query understanding, retrieval, rerank, generation, verification, and gates."""
+    """协调问句理解、混合检索、重排、生成、核验与双层门控的核心问答管线。"""
 
     def __init__(
         self,
@@ -126,6 +142,7 @@ class ChatPipeline:
         user_id: int | None = None,
         eval_overrides: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
+        """执行单轮问答并以异步生成器流式产出 SSE 事件；支持评测消融覆盖参数。"""
         t0 = time.perf_counter()
         trace_id = uuid.uuid4().hex[:12]
         ov = eval_overrides or {}
@@ -136,6 +153,7 @@ class ChatPipeline:
         version_filter_enabled = bool(ov.get("version_filter_enabled", True))
         verifier_enabled = bool(ov.get("verifier_enabled", True))
         rewrite_enabled = bool(ov.get("rewrite_enabled", True))
+        # 定长切片基线实验禁用父块扩展并放宽纯文本实体匹配，以公平对比行级结构化切片效果
         expand_parent = chunking_strategy != "fixed_length"
         allow_text_entity_match = chunking_strategy == "fixed_length"
         first_token_ms: int | None = None
@@ -188,7 +206,7 @@ class ChatPipeline:
         history = self.sessions.get_recent_history(db, sess.id, limit_turns=5)
         self.sessions.append_message(db, session=sess, role="user", content=req.question)
 
-        # 2. Query understanding (pass transcript presence to protect personal queries)
+        # 2. 问句理解与课程实体归一化（传入成绩单存在性，防止个人学业问句被误判越界）
         from app.db.models import StudentTranscript
 
         effective_hash_probe = (
@@ -205,6 +223,7 @@ class ChatPipeline:
                 .first()
                 is not None
             )
+        # 仅当用户库中已有成绩单且前端勾选携带个人上下文开关时，才启用个人数据保护与注入
         has_transcript = user_has_stored_transcript and bool(req.options.student_hash)
 
         normalizer = CourseNormalizer(db=db, settings=self.settings)
@@ -220,7 +239,7 @@ class ChatPipeline:
         )
         degraded: list[str] = list(intent.degraded)
 
-        # 3. Gate 1a pre-retrieval check
+        # 3. Gate 1a 检索前门控（拦截越界问题或版本缺失）
         g1a = self.gatekeeper.gate1a(intent, version_ref)
         if not g1a.allowed:
             latency = int((time.perf_counter() - t0) * 1000)
@@ -270,7 +289,7 @@ class ChatPipeline:
             )
             return
 
-        # 4. Cross-version compare mode
+        # 4. 跨版本对比模式（按版本隔离检索、生成与核验，杜绝引用串版）
         if version_filter_enabled and version_ref.is_compare and len(version_ref.compare_grades) >= 2:
             async for ev in self._run_compare_mode(
                 db,
@@ -289,7 +308,7 @@ class ChatPipeline:
         assert version_ref.grade is not None
         grade = version_ref.grade
 
-        # 5. Personal academic profile injection (credit intent or personal self-reference with stored transcript)
+        # 5. 个人学业档案注入（学分意图，或携带个人自指且已有成绩单的事实/条件问句）
         credit_text = ""
         credit_summary_compact = ""
         expected_credit_nums: list[float] | None = None
@@ -321,7 +340,7 @@ class ChatPipeline:
                     question=intent.rewritten,
                 )
                 intent.intent = "credit"
-                # Keep profile compact and untruncated for accurate personal analysis
+                # 保持确定性计算 JSON 紧凑且不截断，确保模型获取完整个人成绩与缺口数字
                 credit_text = json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
                 compact_blob = {
                     "total_earned": profile.get("total_earned"),
@@ -350,6 +369,7 @@ class ChatPipeline:
                 expected_credit_nums = []
 
                 def _collect_nums(obj: Any) -> None:
+                    # 递归提取确定性档案中的数值及列表长度，作为后置数字核验器白名单
                     if isinstance(obj, bool):
                         return
                     if isinstance(obj, (int, float)):
@@ -370,7 +390,7 @@ class ChatPipeline:
 
                 _collect_nums(profile)
 
-        # 6. Hybrid retrieval + Rerank
+        # 6. 混合检索 + 重排（Rerank）
         entity_codes = (
             [e.course_code for e in intent.entities if e.course_code]
             if version_filter_enabled
@@ -452,7 +472,7 @@ class ChatPipeline:
             final_candidates = ret_res.candidates[: self.settings.rerank_top_n]
             used_rerank_flag = False
 
-        # 7. Gate 1b post-rerank check
+        # 7. Gate 1b 重排后门控（依据相关性分数、实体覆盖与个人上下文开关决定是否放行）
         context_toggle_hint: str | None = None
         if intent.intent == "credit" and not req.options.student_hash:
             if user_has_stored_transcript:
@@ -537,7 +557,7 @@ class ChatPipeline:
             )
             return
 
-        # 8. Build context and emit meta event
+        # 8. 构建上下文（按需扩展父块）并推送 meta 事件
         built_ctx = self.context_builder.build(
             db, final_candidates, expand_parent=expand_parent
         )
@@ -657,7 +677,7 @@ class ChatPipeline:
             final_candidates, full_answer, max_citations=max_cites
         )
 
-        # 9. Assertion verification & Gate 2
+        # 9. 断言核验（数字/实体/条件条款/小计误用）与 Gate 2 后置门控
         if verifier_enabled:
             verify_res = await self.verifier.verify(
                 db,
@@ -810,7 +830,7 @@ class ChatPipeline:
         *,
         eval_overrides: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
-        """Run isolated retrieval + generation per compared grade without mixing citations."""
+        """跨版本对比模式：对每个待对比年级隔离执行检索、生成、引用构建与核验，防止跨版混引。"""
         ov = eval_overrides or {}
         retrieval_mode = str(ov.get("retrieval_mode") or "hybrid")
         use_rerank = bool(ov.get("use_rerank", True))
@@ -913,6 +933,7 @@ class ChatPipeline:
                 from app.db.models import Block, Chunk, Document
                 from app.modules.retriever.retriever import Candidate
 
+                # 问及总学分/毕业要求学分时强制置顶「课程体系：总计/总学分要求」锚点切片，防止对比漏召回
                 existing_cids = {c.chunk_id for c in cands_g}
                 pinned_rows = (
                     db.query(Chunk, Block, Document)

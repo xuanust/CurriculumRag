@@ -1,4 +1,17 @@
-"""PDF and DOCX curriculum parser with spatial Y-order interleaving, R1-R4 table rules, and CMap repair."""
+"""结构感知的 PDF / DOCX 培养方案解析器（Y 坐标交错排序、R1-R4 表格规则与 CMap 修复）。
+
+职责：
+    将原始培养方案 PDF/DOCX 解析为带层级路径、页码、模块归属与结构化表格 JSON 的父块（`BlockDraft`）
+    及解析问题清单（`IssueDraft`），并提供从课程设置表抽取标准课程主数据的工具函数。
+
+输入 / 输出：
+    - 输入：PDF/DOCX 文件路径、`doc_code` 及可选 `ParserProfile`。
+    - 输出：`ParseResult`（含 `blocks`/`issues`/`page_count`/`stats`），以及 `extract_courses_from_blocks` 的课程字典列表。
+
+上下游调用关系：
+    - 上游依赖：`cmap_repair`（方正字体修复）、`rules`（YAML 规则合并）、`pdfplumber`、`pymupdf`、`python-docx`、`rapidfuzz`。
+    - 下游调用方：`app.modules.admin.service`（文档入库解析）；`BlockDraft` 被 `chunker.py` 与 `retriever/index.py` 复用。
+"""
 from __future__ import annotations
 
 import json
@@ -16,7 +29,7 @@ _CONTROL_SPACE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]+")
 _MULTI_SPACE_RE = re.compile(r"[ \t\u3000]+")
 _COURSE_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 
-# Heading regexes (§3.2.2 + 2020/2024 numbered headings like 5.3.1 / 1.2)
+# 标题层级正则（覆盖 §3.2.2 中文序号与 2020/2024 版 5.3.1 / 1.2 等多级数字编号）
 _L1_CN_RE = re.compile(r"^([一二三四五六七八九十]+)\s*、\s*(.+)$")
 _L1_NUM_RE = re.compile(r"^(\d{1,2})\s+([^\d\s].+)$")
 _L1_DOT_RE = re.compile(r"^(\d{1,2})\.\s*([^\d\s].+)$")
@@ -39,6 +52,8 @@ _TABLE_TITLE_RE = re.compile(r"^[（(]?表\s*(\d+(?:-\d+)?)[）)]?\s*[：:．.]?
 
 @dataclass
 class IssueDraft:
+    """解析过程中捕获的异常/告警草稿（如缺表头、跨页疑似断表、纵向继承过长、模块冲突等）。"""
+
     page_no: int | None
     table_no: str | None
     issue_type: str
@@ -50,6 +65,8 @@ class IssueDraft:
 
 @dataclass
 class BlockDraft:
+    """文档逻辑父块草稿（章节标题/条款组/结构化表格），下游切片器按此生成子检索块。"""
+
     block_type: str  # section | table | clause_group
     block_no: str | None
     heading: str
@@ -67,6 +84,8 @@ class BlockDraft:
 
 @dataclass
 class ParseResult:
+    """单份培养方案解析结果聚合对象。"""
+
     blocks: list[BlockDraft] = field(default_factory=list)
     issues: list[IssueDraft] = field(default_factory=list)
     page_count: int = 0
@@ -87,6 +106,7 @@ def _is_cjk_join_char(ch: str) -> bool:
 
 
 def _clean_cell(text: str | None) -> str:
+    """清洗单元格内换行与多余空白：中文断行无缝拼接，英文/混合短语补单空格。"""
     if not text:
         return ""
     s = _CONTROL_SPACE_RE.sub(" ", text)
@@ -106,6 +126,7 @@ def _clean_cell(text: str | None) -> str:
 
 
 def _is_numeric_like(val: str) -> bool:
+    """判断单元格是否为数值型文本（兼容正负号、小数、百分比、周数及 `32+16` 学时表达式）。"""
     s = val.strip().replace("%", "").replace("周", "")
     if not s:
         return False
@@ -113,11 +134,13 @@ def _is_numeric_like(val: str) -> bool:
 
 
 def _is_subtotal_row(cells_list: list[str], subtotal_keywords: list[str]) -> bool:
+    """检查前 4 列拼接后是否命中“小计/合计/总计”等关键词（去空格兼容“合 计”排版）。"""
     joined = "".join(c.replace(" ", "") for c in cells_list[:4])
     return any(kw.replace(" ", "") in joined for kw in subtotal_keywords)
 
 
 def _is_banner_row(cells_list: list[str]) -> str | None:
+    """识别整行仅含单一非数值长文本的横幅分组行（如实验班必修提示）。"""
     non_empty = [c.strip() for c in cells_list if c and c.strip()]
     if len(non_empty) == 1 and len(non_empty[0]) >= 3 and not _is_numeric_like(non_empty[0]):
         return non_empty[0]
@@ -125,12 +148,13 @@ def _is_banner_row(cells_list: list[str]) -> str | None:
 
 
 def _normalize_header_name(name: str, field_alias: dict[str, str]) -> str:
+    """按规则库的 `field_alias` 将不同叫法的表头列名统一为标准字段名。"""
     s = re.sub(r"\s+", "", name.strip())
     if s in field_alias:
         return field_alias[s]
     if name.strip() in field_alias:
         return field_alias[name.strip()]
-    # Partial normalization
+    # 兜底：忽略别名键内部空格后再次精确比对
     for k, v in field_alias.items():
         if s == re.sub(r"\s+", "", k):
             return v
@@ -140,7 +164,7 @@ def _normalize_header_name(name: str, field_alias: dict[str, str]) -> str:
 def _infer_module_from_heading(
     heading: str, module_map: dict[str, str]
 ) -> str | None:
-    # Strip trailing parenthetical requirements like "（选修10学分）"
+    """从章节标题推断课程模块名：先剥离括号内“选修10学分”等修饰语再匹配关键字。"""
     clean = re.sub(r"[（(].*?[）)]", "", heading).strip()
     for kw, mod_name in module_map.items():
         if kw in clean:
@@ -149,7 +173,7 @@ def _infer_module_from_heading(
 
 
 class Parser:
-    """Structure-aware parser for PDF and DOCX curriculum documents."""
+    """面向 PDF 与 DOCX 培养方案文档的结构感知解析器。"""
 
     def parse_document(
         self,
@@ -157,6 +181,7 @@ class Parser:
         doc_code: str,
         profile: ParserProfile | None = None,
     ) -> ParseResult:
+        """根据文件扩展名分发到 PDF 或 DOCX 解析流水线。"""
         path = Path(file_path)
         prof = profile or load_parser_profile(doc_code)
         ext = path.suffix.lower()
@@ -190,7 +215,7 @@ class Parser:
         full_text_chunks: list[str] = []
         full_char_cursor = 0
 
-        # Heading & module state across pages
+        # 跨页维护三级标题路径、当前模块与“排除章节”状态机
         l1, l2, l3 = "", "", ""
         current_module: str | None = None
         excluded_section = False
@@ -258,22 +283,22 @@ class Parser:
                 raw_page_text = page.extract_text() or ""
                 total_extracted_chars += len(raw_page_text.strip())
 
-                # PyMuPDF font-size hints for 3-way heading vote
+                # 用 PyMuPDF 提取每行最大字号与页中位字号，辅助标题层级判定
                 fitz_sizes = self._extract_fitz_line_sizes(fitz_doc[pno - 1])
                 median_size = fitz_sizes.get("_median", 10.5)
 
-                # Find tables via pdfplumber
+                # 先用 pdfplumber 检测有框表格
                 table_objs = page.find_tables(
                     table_settings={"vertical_strategy": profile.table_detect_strategy, "horizontal_strategy": profile.table_detect_strategy}
                 )
-                # Fallback to PyMuPDF find_tables if pdfplumber missed bordered tables
+                # 懒缓存 PyMuPDF 表格检测结果，仅在 R1/R2 告警时按需回退对比
                 fitz_tables_cache: list[Any] | None = None
 
                 table_bboxes = [t.bbox for t in table_objs]
-                # Extract non-table text lines with Y coordinates
+                # 提取落在所有表格包围盒之外的文本行及其顶部 Y 坐标
                 body_lines = self._extract_non_table_lines(page, table_bboxes, ignore_res)
 
-                # Build unified vertical stream of ('line', y0, text) and ('table', y0, tbl_obj, idx)
+                # 按垂直 Y 坐标统一交错排列文本行与表格，保证块顺序与人眼阅读顺序一致
                 events: list[tuple[str, float, Any]] = []
                 for y0, line_text in body_lines:
                     events.append(("line", y0, line_text))
@@ -287,7 +312,7 @@ class Parser:
                         if not line:
                             continue
 
-                        # Check footnote attachment to immediate previous table on same/prev page
+                        # 表注（注：/说明：/备注：等）紧跟前一张表时直接挂载为该表的 footnotes
                         if last_table_block is not None and any(
                             line.startswith(pfx) for pfx in profile.footnote_prefixes
                         ):
@@ -298,7 +323,7 @@ class Parser:
                             last_table_block.text_plain += f"\n{line}"
                             continue
 
-                        # Heading classification (3-way vote: regex + font size + indent)
+                        # 结合正则编号与字号差异判定标题层级（并标记存在字号/正则冲突的疑似项）
                         h_level, h_no, h_title, ambiguous = self._classify_heading(
                             line, fitz_sizes, median_size
                         )
@@ -318,7 +343,8 @@ class Parser:
                                         detail=f"层级判定存在字号/正则冲突: L{h_level} {line[:60]}",
                                     )
                                 )
-                            # Check section exclusion (e.g. 网络空间安全专业核心课)
+                            # 章节级排除（如大类合订本中“网络空间安全专业核心课”）；
+                            # 共享模块（通识/公共基础/专业类平台/创新创业等）予以豁免，避免误删公共课程。
                             head_main = re.split(r"[（(]", line, maxsplit=1)[0]
                             is_shared_module = any(
                                 sk in head_main
@@ -405,7 +431,8 @@ class Parser:
                         ):
                             continue
 
-                        # Check if R1/R2 yields issues; if so, try PyMuPDF find_tables() fallback
+                        # 若 pdfplumber 解析出列数不匹配或学分列非数值异常，则回退尝试 PyMuPDF find_tables()；
+                        # 仅在非 cmap_repair 文档中替换（因为 PyMuPDF 未经方正字符修复）且确实减少问题数时采用。
                         parsed_tbl, tbl_issues = self._process_table_grid(
                             raw_grid=raw_grid,
                             tobj=tobj,
@@ -446,7 +473,10 @@ class Parser:
                         flush_section()
 
                         header_names = [h["name"] for h in parsed_tbl["header"]]
-                        # R3 cross-page continuation stitching (2-of-3 signals)
+                        # R3 跨页续表拼接（3 项信号满足至少 2 项）：
+                        #   sig1: 列数完全相同
+                        #   sig2: 表头集合 token_set_ratio >= 90
+                        #   sig3: 页首出现“续表/接上页”等关键字，或前表底边贴近页尾（>= continuation_bottom_ratio）
                         can_stitch = False
                         if last_table_block is not None and last_table_block.structured_json:
                             prev_tbl = last_table_block.structured_json["table"]
@@ -478,8 +508,8 @@ class Parser:
                             ):
                                 can_stitch = True
                             elif sig1 and sig2 and pno - last_table_block.page_end == 1:
-                                # Same column count & headers on consecutive page without continuation signal
-                                # Note: if header repeated, still stitch if it's clearly same course table, else log
+                                # 相邻页列数与表头一致但未触发第三项续表信号：
+                                # 若不含重复表头且为课程编码表则直接拼接，否则记录低危疑点交由人工核验。
                                 if parsed_tbl.get("repeated_header_banner") is False and (
                                     "课程编码" in header_names and "课程名称" in header_names
                                 ):
@@ -600,6 +630,7 @@ class Parser:
         )
 
     def _extract_fitz_line_sizes(self, fitz_page: Any) -> dict[str, float]:
+        """提取页面各文本行的最大字号及 `_median` 中位字号，供标题分类校验使用。"""
         sizes: list[float] = []
         line_size_map: dict[str, float] = {}
         try:
@@ -629,7 +660,7 @@ class Parser:
         table_bboxes: list[tuple[float, float, float, float]],
         ignore_res: list[re.Pattern[str]],
     ) -> list[tuple[float, str]]:
-        """Group page.chars outside table bboxes into visual text lines sorted by top Y."""
+        """将落在表格包围盒外的 `page.chars` 按顶部 Y 坐标聚合成视觉文本行（3pt 分桶排序 + 4pt 聚行 + 4pt X 间隙补空格）。"""
 
         def inside_any_table(ch: dict[str, Any]) -> bool:
             cx = (float(ch["x0"]) + float(ch["x1"])) / 2.0
@@ -673,6 +704,8 @@ class Parser:
     def _classify_heading(
         self, line: str, fitz_sizes: dict[str, float], median_size: float
     ) -> tuple[int, str | None, str, bool]:
+        """综合编号正则、文本长度与字号差异识别 1-3 级标题及表题，返回 `(层级, 编号, 标题, 是否存疑)`。"""
+        # 超过 85 字符通常为正文长句而非标题
         if len(line) > 85:
             return (0, None, line, False)
         if _L3_NUM_RE.match(line):
@@ -691,7 +724,7 @@ class Parser:
             m = _L1_NUM_RE.match(line)
             num_str = m.group(1)
             title = m.group(2)
-            # Avoid misclassifying plain list lines like "1 门" or "2 学分"
+            # 排除“1 门”“2 学分”等普通数量条目，防止误判为一级章节
             if int(num_str) <= 12 and not title.startswith(("学分", "门", "周")):
                 sz = fitz_sizes.get(line, median_size)
                 ambiguous = sz < median_size - 0.5
@@ -731,7 +764,7 @@ class Parser:
             if len(r) < ncols:
                 r.extend([""] * (ncols - len(r)))
 
-        # Check banner row at row 0 (e.g. "软件工程卓越计划实验班个性选修课必修以下三门课程")
+        # 首行若为横幅分组行（如“软件工程卓越计划实验班个性选修课必修以下三门课程”），记录为子模块/备注并跳过表头检测
         data_start = 0
         banner_sub_module: str | None = None
         banner0 = _is_banner_row(grid[0])
@@ -739,7 +772,7 @@ class Parser:
             banner_sub_module = banner0
             data_start = 1
 
-        # R1: Header detection & multi-row header merge
+        # R1：表头识别与两行复合表头合并（支持跨页无表头续表继承上级表头）
         header_rows_count = 1
         repeated_header_banner = False
         if data_start < len(grid):
@@ -749,7 +782,7 @@ class Parser:
                 raw_header_names = list(inherited_header_names)
                 header_rows_count = 0
             elif numeric_cnt >= 2:
-                # Row has numeric data -> header missing!
+                # 数据首行已含多个数值，说明当前页缺少表头：优先继承前表表头，否则标记高危 header_missing
                 if inherited_header_names and len(inherited_header_names) == ncols:
                     raw_header_names = list(inherited_header_names)
                     header_rows_count = 0
@@ -767,14 +800,14 @@ class Parser:
                         )
                     )
             else:
-                # Check if row 1 is sub-header (e.g. 学分/百分比 or 必修/选修)
+                # 若第二行不含数值且非横幅行，视为子表头（如“学时-理论 / 学时-实验”），横向传播合并单元格父名后拼接
                 raw_header_names = list(row0)
                 if (data_start + 1) < len(grid) and profile.header_max_rows >= 2:
                     row1 = grid[data_start + 1]
                     r1_num = sum(1 for c in row1 if _is_numeric_like(c))
                     r1_nonempty = [c for c in row1 if c]
                     if r1_num == 0 and r1_nonempty and not _is_banner_row(row1):
-                        # Propagate merged header labels horizontally on row0
+                        # 横向继承第 0 行合并单元格的父表头标签
                         carried = ""
                         merged_names: list[str] = []
                         for ci in range(ncols):
@@ -793,7 +826,7 @@ class Parser:
         norm_headers = [
             _normalize_header_name(h, profile.field_alias) for h in raw_header_names
         ]
-        # Deduplicate header column names if identical
+        # 对归一后重名的表头追加 `_2`/`_3` 后缀，避免字典键覆盖丢列
         seen_h: dict[str, int] = {}
         unique_headers: list[str] = []
         for h in norm_headers:
@@ -806,7 +839,7 @@ class Parser:
             for idx, name in enumerate(unique_headers)
         ]
 
-        # Detect vertical merge spans via pdfplumber cell bboxes (R2)
+        # R2：准备单元格几何包围盒，用于区分“纵向合并继承”与“被左侧单元格横向覆盖的空槽”
         data_rows_raw = grid[data_start + header_rows_count :]
         rows_out: list[dict[str, Any]] = []
         active_sub_module = current_module or banner_sub_module
@@ -817,7 +850,6 @@ class Parser:
         prev_values: list[str] = [""] * ncols
         inherited_streak: list[int] = [0] * ncols
 
-        # Optional cell geometry check for vertical merging & 2D horizontal span exclusion
         row_bboxes = []
         col_left_x: list[float] = []
         col_mid_x: list[float] = []
@@ -859,13 +891,15 @@ class Parser:
                     sub_direction_note = banner if current_module else None
                 continue
 
-            # Check row-level exclusion marker (e.g. "网络空间安全卓越计划方向修以下三门课程")
+            # 行级排除（如共享大类表中的“网络空间安全卓越计划方向修以下三门课程”区块）
             if any(marker in joined_row for marker in profile.exclude_row_markers):
                 skip_excluded_rows = True
                 continue
             if skip_excluded_rows:
                 continue
 
+            # 小计行判定：学分汇总总表（无课程编码/名称且含“课程体系”）里的“总计”代表毕业总学分要求，
+            # 不能标为“非要求学分”的小计行，因此显式豁免。
             is_sub = _is_subtotal_row(row_cells, profile.subtotal_keywords)
             is_credit_summary_tbl = (
                 "课程编码" not in unique_headers
@@ -891,6 +925,8 @@ class Parser:
                     and ci < len(row_bboxes[ri].cells)
                     and row_bboxes[ri].cells[ci] is None
                 )
+                # 二维横向覆盖检查：若空槽中心被左侧更宽的合并单元格（bx0 < target_x0 - 3）覆盖，
+                # 说明它是横向合并而非纵向合并，绝不能从上一行错误继承字段值。
                 if is_merged_cell and ci < len(col_left_x):
                     target_x0 = col_left_x[ci]
                     if row_y_mid is not None and ci < len(col_mid_x) and all_tbl_cells:
@@ -907,7 +943,8 @@ class Parser:
                                     is_horiz_covered = True
                                 break
 
-                # Vertical merge inheritance (only if cell belongs to this column's vertical span)
+                # 纵向合并继承：仅在空值、属合并槽、未被横向覆盖且非小计行时沿用上一行值；
+                # 非分组列连续继承超过 5 行时告警（防范误吸表内噪声/合并识别失真）。
                 if (
                     not val
                     and is_merged_cell
@@ -961,7 +998,7 @@ class Parser:
                 row_entry["subtotal_note"] = "本组列出的课程学分之和，非要求学分"
             rows_out.append(row_entry)
 
-        # Validate credit column numeric integrity
+        # 学分列数值完整性校验：非数值占比超过 20% 视为疑似错列/解析失败（触发 PyMuPDF 备选解析）
         if "学分" in unique_headers and rows_out:
             credit_vals = [
                 r["cells"].get("学分", "").strip()
@@ -999,6 +1036,7 @@ class Parser:
         )
 
     def _table_to_plain(self, heading: str, table_dict: dict[str, Any]) -> str:
+        """将结构化表格渲染为可供展示和固定长度基线切片复用的纯文本快照。"""
         lines = [heading]
         headers = [h["name"] for h in table_dict.get("header", [])]
         if headers:
@@ -1017,6 +1055,7 @@ class Parser:
     # DOCX Parsing
     # ------------------------------------------------------------------
     def _parse_docx(self, path: Path, profile: ParserProfile) -> ParseResult:
+        """按文档 XML 节点真实顺序交错遍历 DOCX 段落与表格（复用 R1/R2 表格处理逻辑）。"""
         import docx  # lazy import
 
         doc = docx.Document(str(path))
@@ -1061,7 +1100,7 @@ class Parser:
             )
             pending_lines = []
 
-        # Iterate body elements in document order (paragraphs & tables)
+        # 按 body 子元素原始顺序交错遍历段落（CT_P）与表格（CT_Tbl），避免 python-docx 分别读取丢失相对位置
         from docx.oxml.table import CT_Tbl
         from docx.oxml.text.paragraph import CT_P
         from docx.table import Table
@@ -1187,6 +1226,7 @@ def _parse_credit_float(raw: str | None) -> float | None:
 
 
 def _parse_hours(raw: str | None) -> tuple[int | None, int | None]:
+    """解析学时字符串（如 `32+16` 拆为理论/实验学时，“周”制实践课返回 `(None, None)`）。"""
     if not raw:
         return (None, None)
     s = raw.strip()
@@ -1206,7 +1246,7 @@ def extract_courses_from_blocks(
     major: str,
     grade: int,
 ) -> tuple[list[dict[str, Any]], list[IssueDraft]]:
-    """Extract canonical courses strictly from course-setting tables (not matrices/overviews)."""
+    """严格从课程设置表（同时含“课程编码”和“课程名称”）抽取标准课程记录，跳过矩阵图、学分总表与小计行。"""
     courses_by_code: dict[str, dict[str, Any]] = {}
     conflicts: list[IssueDraft] = []
 
@@ -1237,7 +1277,7 @@ def extract_courses_from_blocks(
                 lab_i = int(lab) if lab is not None else None
 
             mod = row.get("module_code") or blk.module_code or ""
-            # Infer course_type (必修 / 选修) from module_code or table heading
+            # 若原表未单列“课程性质”，则依据表标题与模块名启发式补标必修/选修
             ctype = cells.get("课程性质") or None
             if not ctype:
                 hint = f"{blk.heading} {mod}"

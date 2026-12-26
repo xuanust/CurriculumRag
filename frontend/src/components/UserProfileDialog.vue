@@ -1,3 +1,9 @@
+<!--
+  个人中心与修改密码弹窗组件
+  职责：展示当前账号只读信息，支持编辑昵称与默认专业/入学年月，以及通过 RSA-OAEP 加密提交修改登录密码。
+  关联接口：`PUT /api/auth/profile`、`POST /api/auth/change-password`。
+  上下游依赖：被 `components/AppHeader.vue` 调用；依赖 `stores/auth.ts` 与 `stores/student.ts`。
+-->
 <template>
   <el-dialog
     :model-value="modelValue"
@@ -7,6 +13,7 @@
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
   >
     <el-tabs v-model="activeTab">
+      <!-- 基本资料与默认学习口径页签 -->
       <el-tab-pane label="基本资料" name="profile">
         <div v-if="authStore.user" class="meta-box">
           <div class="meta-row">
@@ -81,6 +88,7 @@
         </el-form>
       </el-tab-pane>
 
+      <!-- RSA-OAEP 加密修改密码页签 -->
       <el-tab-pane label="修改密码" name="password">
         <el-alert
           type="info"
@@ -156,11 +164,13 @@ const emit = defineEmits<{
 const authStore = useAuthStore()
 const studentStore = useStudentStore()
 
+// 当前激活页签、提交loading状态及密码表单实例
 const activeTab = ref<'profile' | 'password'>('profile')
 const savingProfile = ref(false)
 const savingPassword = ref(false)
 const pwdFormRef = ref<FormInstance>()
 
+// 基本资料编辑表单与修改密码表单
 const profileForm = reactive({
   displayName: '',
   defaultMajor: '',
@@ -173,6 +183,7 @@ const pwdForm = reactive({
   confirmNewPassword: '',
 })
 
+// 密码强度校验规则（8–72 位，同时含字母与数字，两次输入一致）
 const pwdRules: FormRules = {
   oldPassword: [{ required: true, message: '请输入当前密码', trigger: 'blur' }],
   newPassword: [
@@ -203,6 +214,7 @@ const pwdRules: FormRules = {
   ],
 }
 
+// 弹窗打开时回填用户当前资料并清空密码输入与校验态
 watch(
   () => props.modelValue,
   (open) => {
@@ -219,11 +231,13 @@ watch(
   },
 )
 
+/** 将 ISO 时间戳格式化为 `YYYY-MM-DD HH:mm:ss` */
 function formatTime(iso: string | null): string {
   if (!iso) return '-'
   return iso.replace('T', ' ').slice(0, 19)
 }
 
+/** 保存个人资料并同步更新学生端默认专业与入学年月 */
 async function saveProfile() {
   savingProfile.value = true
   try {
@@ -247,6 +261,7 @@ async function saveProfile() {
   }
 }
 
+/** 校验表单后调用认证 Store 加密修改密码 */
 async function submitChangePassword() {
   if (!pwdFormRef.value) return
   const valid = await pwdFormRef.value.validate().catch(() => false)
@@ -269,6 +284,7 @@ async function submitChangePassword() {
 </script>
 
 <style scoped>
+/* 个人元信息摘要卡片与弹窗底部按钮布局 */
 .meta-box {
   background: #f8fafc;
   border: 1px solid #e2e8f0;

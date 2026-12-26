@@ -1,4 +1,17 @@
-"""Public document list and admin endpoints (§5.3.4–5.3.9 + baselines)."""
+"""公开文档查询/预览接口与管理端文档、解析、索引、基线运维接口（§5.3.4–5.3.9）。
+
+职责：
+- `public_docs_router`：向登录用户提供终稿文档列表、PDF 内联文件流（支持 `?token=` 供 iframe 预览）及切片父块上下文（证据抽屉）；
+- `admin_router`：向管理员提供文档上传、异步解析任务触发/轮询、文档块详情、表格手工纠错重切片重向量化、解析问题列表、索引分片状态/重建及学分基线 CRUD/YAML 导入。
+
+输入/输出：
+- 输入：HTTP 查询/路径参数、multipart 文件或 Pydantic 请求体，以及鉴权用户依赖；
+- 输出：`DocumentSummary`、`FileResponse`、切片/块上下文 JSON 或各管理操作响应模型。
+
+上下游调用关系：
+- 上游：`app.main` 挂载 `public_docs_router`（`/api`）与 `admin_router`（`/api/admin`）；
+- 下游：调用 `ServiceRegistry.admin` / `index_manager`，直接查询 `Document`/`Block`/`Chunk`/`ParseIssue`/`Course`。
+"""
 from __future__ import annotations
 
 import json
@@ -41,6 +54,7 @@ admin_router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
 def _doc_summary(db: Session, d: Document) -> DocumentSummary:
+    """将 `Document` ORM 记录转换为摘要响应模型并统计未解决解析问题数。"""
     unresolved = (
         db.query(ParseIssue)
         .filter(ParseIssue.document_id == d.id, ParseIssue.resolved == 0)
@@ -79,6 +93,7 @@ def list_public_documents(
     status: str | None = None,
     db: Session = Depends(get_db),
 ) -> list[DocumentSummary]:
+    """查询终稿状态（`revision_status='final'`）的公开培养方案文档列表。"""
     q = db.query(Document).filter(Document.revision_status == "final")
     if major:
         q = q.filter(Document.major == major)
@@ -91,6 +106,7 @@ def list_public_documents(
 
 
 def _resolve_doc_file(file_path: str) -> Path | None:
+    """按绝对路径、当前目录、`BACKEND_DIR`、`REPO_ROOT` 顺序定位文档物理文件。"""
     p = Path(file_path)
     candidates = [p] if p.is_absolute() else [p, BACKEND_DIR / p, REPO_ROOT / p]
     for cand in candidates:
@@ -107,7 +123,7 @@ def get_document_file(
     doc_code: str,
     db: Session = Depends(get_db),
 ) -> FileResponse:
-    """Stream original document file inline for side-by-side PDF #page=N preview."""
+    """以内联方式流式返回原始文档文件，供前端 PDF `#page=N` 并排预览使用。"""
     doc = db.query(Document).filter(Document.doc_code == doc_code).first()
     if not doc:
         raise AppError("DOC_NOT_FOUND", f"文档 {doc_code} 不存在", status_code=404)
@@ -126,7 +142,7 @@ def get_chunk_context(
     chunk_id: int,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return cited chunk plus parent block/neighbor rows for EvidenceDrawer."""
+    """返回指定切片及其所属父块、邻近表格行与高亮区间，供前端证据抽屉展示。"""
     chunk = db.query(Chunk).filter(Chunk.id == chunk_id).first()
     if not chunk:
         raise AppError("CHUNK_NOT_FOUND", f"切片 {chunk_id} 不存在", status_code=404)
@@ -145,6 +161,7 @@ def get_chunk_context(
         if len(all_rows) <= 50:
             selected_rows = all_rows
         else:
+            # 大表仅截取目标行前后 6 行以及小计行，防止前端抽屉渲染过重并保留汇总对照
             target_rno = chunk.row_no
             selected_rows = [
                 r
@@ -171,6 +188,7 @@ def get_chunk_context(
     if plain and chunk.text:
         idx = plain.find(chunk.text)
         if idx < 0:
+            # 切片首行常带有合成的表头/路径前缀，回退匹配换行后的正文核心句
             core = chunk.text.split("\n", 1)[-1].strip()
             if len(core) >= 6:
                 idx = plain.find(core)
@@ -217,6 +235,7 @@ def list_admin_documents(
     grade: int | None = None,
     db: Session = Depends(get_db),
 ) -> list[DocumentSummary]:
+    """管理端查询全部文档（含草稿与历史替代版本），按 ID 倒序返回。"""
     q = db.query(Document)
     if major:
         q = q.filter(Document.major == major)
@@ -244,6 +263,7 @@ async def upload_document(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> DocumentUploadResponse:
+    """上传培养方案文档并注册元数据（默认按文件 SHA-256 去重）。"""
     content = await file.read()
     res = reg.admin.upload_document(
         db,
@@ -271,6 +291,7 @@ async def trigger_parse(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> ParseTriggerResponse:
+    """为指定文档触发后台解析任务并返回任务 ID。"""
     res = await reg.admin.trigger_parse_task(db, doc_id)
     return ParseTriggerResponse(**res)
 
@@ -280,6 +301,7 @@ def get_task_status(
     task_id: str,
     reg: ServiceRegistry = Depends(get_registry),
 ) -> TaskStatusResponse:
+    """查询异步解析/索引重建任务的状态、进度与结果或错误信息。"""
     rec = reg.admin.get_task(task_id)
     if not rec:
         raise AppError("TASK_NOT_FOUND", f"任务 {task_id} 不存在", status_code=404)
@@ -301,6 +323,7 @@ def get_document_detail(
     type: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """分页返回文档下的解析块列表及各块未解决异常明细（表格块默认附带结构化 JSON）。"""
     doc = db.query(Document).filter(Document.id == doc_id).first()
     if not doc:
         raise AppError("DOC_NOT_FOUND", f"文档 {doc_id} 不存在", status_code=404)
@@ -377,6 +400,7 @@ async def update_table_block(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> TableBlockEditResponse:
+    """人工修订表格块结构化内容，同步重切片、增量重向量化并标记已解决问题。"""
     res = await reg.admin.update_table_block(db, block_id, payload)
     return TableBlockEditResponse(**res)
 
@@ -387,6 +411,7 @@ def list_parse_failures(
     doc_id: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """按解决状态与可选文档 ID 查询解析异常清单。"""
     q = (
         db.query(ParseIssue, Document.doc_code)
         .join(Document, ParseIssue.document_id == Document.id)
@@ -419,7 +444,7 @@ def get_index_status(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    """Return index partition statistics, model metadata, and BM25 cache coverage."""
+    """汇总各 `(major, grade)` 分区的切片向量化状态、课程数、模型信息与 BM25 磁盘缓存覆盖情况。"""
     settings = get_settings()
     stats = reg.index_manager.get_stats(db)
     data_dir = settings.data_path
@@ -516,6 +541,7 @@ async def rebuild_index(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> IndexRebuildResponse:
+    """触发向量与 BM25 索引异步重建任务（支持指定 `doc_codes` 与 `force` 强制重算）。"""
     res = await reg.admin.trigger_rebuild_task(
         db, doc_codes=req.doc_codes, force=req.force
     )
@@ -529,6 +555,7 @@ def list_baselines(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> list[BaselineItem]:
+    """查询培养方案模块学分要求基线列表。"""
     rows = reg.admin.list_baselines(db, major=major, grade=grade)
     return [
         BaselineItem(
@@ -560,6 +587,7 @@ def upsert_baseline(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> BaselineItem:
+    """新增或更新单条学分要求基线；置为 `confirmed` 且未填确认人时默认写入当前操作管理员。"""
     if item.status == "confirmed" and not item.confirmed_by:
         item.confirmed_by = operator.username
     b = reg.admin.upsert_baseline(db, item)
@@ -589,6 +617,7 @@ def delete_baseline(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
+    """删除指定 ID 的学分要求基线记录。"""
     reg.admin.delete_baseline(db, baseline_id)
     return {"deleted": baseline_id}
 
@@ -600,6 +629,7 @@ async def import_baselines(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, int]:
+    """支持通过 YAML/JSON 上传文件或 JSON 请求体批量导入学分要求基线。"""
     items: list[BaselineInput] = []
     if file is not None:
         raw = (await file.read()).decode("utf-8")

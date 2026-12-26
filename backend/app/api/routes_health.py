@@ -1,4 +1,17 @@
-"""Health endpoints (§5.3.14): /api/health (local only) & /api/health/deps (60s cache)."""
+"""健康检查接口（§5.3.14）：本地存活探针 `/api/health` 与缓存版外部依赖探针 `/api/health/deps`。
+
+职责：
+- `/api/health` 仅检查本地 SQLite 连通性与索引/文档统计，不发起任何外网请求，供 Docker HEALTHCHECK 高频调用；
+- `/api/health/deps` 仅限管理员调用，通过 `DepsHealthCache` 以 60s 缓存并发探测 DeepSeek/Embedding/Rerank 可用性。
+
+输入/输出：
+- 输入：数据库会话、服务注册表及可选 `force` 强制刷新标记；
+- 输出：服务状态、语料哈希、切片数或各外部依赖延迟与可达性字典。
+
+上下游调用关系：
+- 上游：`app.main` 挂载于 `/api`，容器探针与管理端系统状态页调用；
+- 下游：调用 `ServiceRegistry.index_manager.get_stats` 与 `ServiceRegistry.deps_health.check`。
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -20,7 +33,7 @@ def health_local(
     db: Session = Depends(get_db),
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    """Lightweight local存活 check for Docker HEALTHCHECK (zero external HTTP calls)."""
+    """轻量级本地存活检查（零外部 HTTP 调用），供 Docker HEALTHCHECK 与负载均衡探针使用。"""
     db.execute(text("SELECT 1"))
     stats = reg.index_manager.get_stats(db)
     docs_online = (
@@ -45,5 +58,5 @@ async def health_deps(
     force: bool = False,
     reg: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    """External dependency probe with 60s cache."""
+    """探测外部模型依赖（DeepSeek / Embedding / Rerank）可达性，默认缓存 60 秒。"""
     return await reg.deps_health.check(reg.llm, reg.embed, reg.rerank, force=force)

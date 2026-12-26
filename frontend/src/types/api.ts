@@ -1,3 +1,10 @@
+/**
+ * 后端 REST / SSE 接口 TypeScript 类型定义汇总
+ * - 职责：集中描述错误处理、文档解析、会话问答、证据溯源、断言校验、学分归集、基线管理、索引状态、评测报告及用户认证等数据结构。
+ * - 上下游依赖：无运行时依赖；被 `api/*`、`stores/*`、`components/*` 及全部 `views/*` 视图引用。
+ */
+
+/** 统一 API 错误响应信封 */
 export interface ApiErrorEnvelope {
   error: {
     code: string
@@ -7,6 +14,7 @@ export interface ApiErrorEnvelope {
   }
 }
 
+/** 培养方案与语料文档摘要（对应 `/api/documents` 与 `/api/admin/documents`） */
 export interface DocumentSummary {
   id: number
   doc_code: string
@@ -28,6 +36,7 @@ export interface DocumentSummary {
   issues_unresolved: number
 }
 
+/** 文档上传登记响应 */
 export interface DocumentUploadResponse {
   doc_id: number
   doc_code: string
@@ -36,6 +45,7 @@ export interface DocumentUploadResponse {
   message: string
 }
 
+/** 专业-入学年月到培养方案版本的映射规则条目 */
 export interface VersionRuleItem {
   grade: number
   effective_from_ym: string | null
@@ -43,6 +53,7 @@ export interface VersionRuleItem {
   title: string
 }
 
+/** 创建问答会话接口响应 */
 export interface CreateSessionResponse {
   session_key: string
   major: string
@@ -53,6 +64,7 @@ export interface CreateSessionResponse {
   created_at: string
 }
 
+/** 问答引用溯源卡片（前端支持点击打开原文定位抽屉） */
 export interface CitationCard {
   index: number
   chunk_id: number
@@ -71,6 +83,7 @@ export interface CitationCard {
   version_group?: number
 }
 
+/** 单条断言校验明细（数值 / 实体 / 条款） */
 export interface AssertionItem {
   text: string
   type: 'numeric' | 'entity' | 'clause'
@@ -79,6 +92,7 @@ export interface AssertionItem {
   evidence_id: number | null
 }
 
+/** 回答校验汇总结果（通过 / 降级 / 拒答） */
 export interface VerifyPayload {
   action: 'pass' | 'degrade' | 'refuse'
   code: string | null
@@ -93,6 +107,7 @@ export interface VerifyPayload {
   retrieve_mode?: string | null
 }
 
+/** 历史会话中的单条消息记录 */
 export interface MessageItem {
   id: number
   role: 'user' | 'assistant' | 'system'
@@ -107,6 +122,7 @@ export interface MessageItem {
   created_at: string
 }
 
+/** 会话详情与历史消息响应 */
 export interface SessionDetailResponse {
   session_key: string
   major: string
@@ -116,6 +132,7 @@ export interface SessionDetailResponse {
   messages: MessageItem[]
 }
 
+/** 流式问答请求体（对应 `POST /api/chat/query`） */
 export interface ChatQueryRequest {
   session_key?: string | null
   question: string
@@ -130,6 +147,7 @@ export interface ChatQueryRequest {
   }
 }
 
+/** 切片原文上下文详情（对应 `GET /api/chunks/{id}/context`） */
 export interface ChunkContextResponse {
   chunk: {
     chunk_id: number
@@ -167,6 +185,7 @@ export interface ChunkContextResponse {
   has_pdf: boolean
 }
 
+/** 教务成绩单解析后的单行课程记录 */
 export interface PasteTranscriptRow {
   seq?: number | null
   semester?: string | null
@@ -187,6 +206,7 @@ export interface PasteTranscriptRow {
   gen_ed_category?: string | null
 }
 
+/** 粘贴解析时被拦截的截断/残缺行告警 */
 export interface IncompleteRowWarning {
   seq: number | null
   course_code: string | null
@@ -194,6 +214,7 @@ export interface IncompleteRowWarning {
   reason: string
 }
 
+/** 网页粘贴成绩单解析响应 */
 export interface ParsePasteResponse {
   parsed_rows: PasteTranscriptRow[]
   added_count: number
@@ -202,6 +223,7 @@ export interface ParsePasteResponse {
   warnings: string[]
 }
 
+/** 按课程模块汇总的学分与基线对比条目 */
 export interface ModuleCreditItem {
   module_code: string
   module_name: string
@@ -212,6 +234,7 @@ export interface ModuleCreditItem {
   unresolved_count: number
 }
 
+/** 学分守恒对账报告（原始总学分 = 已归集 + 未匹配 + 重修剔除 + 不及格剔除） */
 export interface ReconciliationReport {
   raw_total_credit: number
   earned_credit: number
@@ -222,6 +245,7 @@ export interface ReconciliationReport {
   passed: boolean
 }
 
+/** 命中多个候选模块、需人工确认归属的课程 */
 export interface AmbiguousCourseItem {
   course_code: string | null
   course_name: string
@@ -229,6 +253,7 @@ export interface AmbiguousCourseItem {
   candidates: string[]
 }
 
+/** 未能匹配到培养方案模块的课程 */
 export interface UnmatchedCourseItem {
   course_code: string | null
   course_name: string
@@ -236,6 +261,7 @@ export interface UnmatchedCourseItem {
   course_nature: string | null
 }
 
+/** 绩点与成绩分布统计摘要（剔除 P/NP 等非绩点课程） */
 export interface GpaSummary {
   weighted_gpa: number | null
   weighted_avg_score: number | null
@@ -271,6 +297,7 @@ export interface GpaSummary {
   }>
 }
 
+/** 学分归集分析完整响应（对应 `POST /api/credit/analyze`） */
 export interface CreditAnalyzeResponse {
   student_hash: string
   major: string
@@ -306,6 +333,7 @@ export interface CreditAnalyzeResponse {
   disclaimer: string
 }
 
+/** 模块选课池未见修读课程清单响应（对应 `GET /api/credit/gap`） */
 export interface GapReportResponse {
   module_code: string
   module_name: string
@@ -325,6 +353,7 @@ export interface GapReportResponse {
   disclaimer: string
 }
 
+/** 后端异步任务（解析 / 索引重建）轮询状态 */
 export interface TaskStatusResponse {
   task_id: string
   status: 'running' | 'succeeded' | 'failed'
@@ -333,6 +362,7 @@ export interface TaskStatusResponse {
   error: string | null
 }
 
+/** 文档解析异常记录（用于定位与勾选解决） */
 export interface ParseIssueItem {
   issue_id: number
   document_id?: number
@@ -347,12 +377,14 @@ export interface ParseIssueItem {
   resolved?: boolean
 }
 
+/** 表格块表头列定义 */
 export interface TableHeaderCol {
   col: number
   name: string
   span: number
 }
 
+/** 在线表格编辑器中的单行数据模型 */
 export interface TableRowEdit {
   row_no: number
   page: number | null
@@ -363,6 +395,7 @@ export interface TableRowEdit {
   subtotal_note: string | null
 }
 
+/** 文档解析块明细（正文段落 / 表格 / 条款组） */
 export interface DocumentBlockItem {
   block_id: number
   block_type: 'section' | 'table' | 'clause_group'
@@ -385,6 +418,7 @@ export interface DocumentBlockItem {
   } | null
 }
 
+/** 管理端文档详情与解析块分页响应 */
 export interface AdminDocumentDetailResponse {
   doc_id: number
   doc_code: string
@@ -402,6 +436,7 @@ export interface AdminDocumentDetailResponse {
   items: DocumentBlockItem[]
 }
 
+/** 保存表格块在线编辑的请求体 */
 export interface TableBlockEditRequest {
   header: TableHeaderCol[]
   rows: TableRowEdit[]
@@ -409,6 +444,7 @@ export interface TableBlockEditRequest {
   resolve_issue_ids: number[]
 }
 
+/** 保存表格块并增量更新索引的统计响应 */
 export interface TableBlockEditResponse {
   block_id: number
   rechunked: number
@@ -417,6 +453,7 @@ export interface TableBlockEditResponse {
   parse_version: number
 }
 
+/** 毕业要求学分基线创建/更新入参 */
 export interface BaselineInput {
   major: string
   grade: number
@@ -432,6 +469,7 @@ export interface BaselineInput {
   note: string | null
 }
 
+/** 毕业要求学分基线持久化条目 */
 export interface BaselineItem extends BaselineInput {
   id: number
   confirmed_at: string | null
@@ -439,6 +477,7 @@ export interface BaselineItem extends BaselineInput {
   updated_at: string
 }
 
+/** 单个专业-版本分区的向量与 BM25 索引状态 */
 export interface IndexPartitionStatus {
   major: string
   grade: number
@@ -451,6 +490,7 @@ export interface IndexPartitionStatus {
   bm25_cached: boolean
 }
 
+/** 全局索引状态与模型配置响应 */
 export interface IndexStatusResponse {
   corpus_hash: string
   cached_partitions: number
@@ -463,6 +503,7 @@ export interface IndexStatusResponse {
   partitions: IndexPartitionStatus[]
 }
 
+/** 单次评测任务摘要 */
 export interface EvalRunSummary {
   run_id: number
   run_code: string
@@ -476,6 +517,7 @@ export interface EvalRunSummary {
   operator: string | null
 }
 
+/** 单次评测完整报告与四阶段失败归因 */
 export interface EvalReportResponse {
   run_id: number
   run_code: string
@@ -486,6 +528,7 @@ export interface EvalReportResponse {
   failures: Array<{ case_uid: string; stage: string; reason: string }>
 }
 
+/** 本地服务健康检查响应（对应 `GET /api/health`） */
 export interface HealthResponse {
   status: string
   db: string
@@ -497,6 +540,7 @@ export interface HealthResponse {
   chunks_embedded: number
 }
 
+/** 外部模型依赖实时探活响应（对应 `GET /api/health/deps`） */
 export interface DepsHealthResponse {
   status: string
   deepseek: { reachable: boolean; latency_ms?: number; model?: string; error?: string }
@@ -504,14 +548,17 @@ export interface DepsHealthResponse {
   rerank: { reachable: boolean; latency_ms?: number; model?: string; error?: string }
 }
 
+/** 系统三层用户角色枚举 */
 export type UserRole = 'user' | 'admin' | 'super_admin'
 
+/** RSA-OAEP 前端加密公钥响应 */
 export interface PublicKeyResponse {
   key_id: string
   public_key_pem: string
   algorithm: string
 }
 
+/** 当前登录用户资料 */
 export interface UserProfile {
   id: number
   username: string
@@ -524,6 +571,7 @@ export interface UserProfile {
   created_at: string
 }
 
+/** 登录 / 注册 / 改密成功后返回的令牌与用户信息 */
 export interface AuthResponse {
   access_token: string
   token_type: string
@@ -531,17 +579,20 @@ export interface AuthResponse {
   user: UserProfile
 }
 
+/** 当前登录态与可选专业列表响应（对应 `GET /api/auth/me`） */
 export interface MeResponse {
   user: UserProfile
   available_majors: string[]
 }
 
+/** 主管理员注册密钥信息响应 */
 export interface MasterKeyResponse {
   register_key: string
   updated_at: string
   updated_by_username: string | null
 }
 
+/** 管理端用户列表单项（含锁定与失败次数状态） */
 export interface AdminUserItem {
   id: number
   username: string
@@ -556,11 +607,13 @@ export interface AdminUserItem {
   created_at: string
 }
 
+/** 管理端用户列表分页响应 */
 export interface AdminUserListResponse {
   total: number
   items: AdminUserItem[]
 }
 
+/** 服务端会话历史摘要条目 */
 export interface SessionListItem {
   session_key: string
   major: string
@@ -572,6 +625,7 @@ export interface SessionListItem {
   last_active_at: string
 }
 
+/** 最近一次服务端保存的成绩单与分析摘要 */
 export interface LatestCreditResponse {
   has_data: boolean
   major: string | null

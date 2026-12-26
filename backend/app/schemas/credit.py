@@ -1,4 +1,16 @@
-"""Credit aggregation and transcript paste schemas (v1.2 §5.3.10–5.3.11)."""
+"""学分归集、GPA 汇总与成绩单粘贴解析的 Pydantic 模型（§5.3.10–5.3.11）。
+
+职责：
+- 定义成绩单粘贴行、残缺行告警、归集分析请求、对账报告、GPA 汇总、最新快照与模块缺口报告模型。
+
+输入/输出：
+- 输入：成绩单粘贴/导入/分析 API 载荷；
+- 输出：经类型校验的学分与 GPA 结构化 DTO。
+
+上下游调用关系：
+- 上游：`app.api.routes_credit`、`app.modules.credit.*`（parser/aggregator）；
+- 下游：依赖 Pydantic `BaseModel`。
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -7,6 +19,7 @@ from pydantic import BaseModel, Field
 
 
 class PasteTranscriptRow(BaseModel):
+    """单条标准化成绩单记录（兼容教务粘贴、Excel 与 CSV 字段）。"""
     seq: int | None = None
     semester: str | None = None
     course_code: str | None = None
@@ -27,6 +40,7 @@ class PasteTranscriptRow(BaseModel):
 
 
 class IncompleteRowWarning(BaseModel):
+    """粘贴解析时因缺少学分/课程名等字段而跳过或待补全的告警项。"""
     seq: int | None = None
     course_code: str | None = None
     course_name: str = ""
@@ -34,12 +48,14 @@ class IncompleteRowWarning(BaseModel):
 
 
 class ParsePasteRequest(BaseModel):
+    """成绩单 HTML/纯文本粘贴解析请求（可附带已有行做去重合并）。"""
     html: str | None = None
     text: str = ""
     existing_rows: list[PasteTranscriptRow] = Field(default_factory=list)
 
 
 class ParsePasteResponse(BaseModel):
+    """粘贴解析响应（返回解析行、新增/去重计数与残缺行告警）。"""
     parsed_rows: list[PasteTranscriptRow]
     added_count: int
     dedup_skipped: int
@@ -48,6 +64,7 @@ class ParsePasteResponse(BaseModel):
 
 
 class CreditAnalyzeRequest(BaseModel):
+    """学分归集分析 JSON 请求体（支持手工覆盖课程归属模块）。"""
     student_hash: str | None = None
     major: str = "软件工程"
     enrollment_ym: str | None = None
@@ -57,6 +74,7 @@ class CreditAnalyzeRequest(BaseModel):
 
 
 class ModuleCreditItem(BaseModel):
+    """单个培养方案模块的已获学分、要求学分、缺口与基线状态。"""
     module_code: str
     module_name: str
     earned_credit: float
@@ -67,6 +85,7 @@ class ModuleCreditItem(BaseModel):
 
 
 class ReconciliationReport(BaseModel):
+    """学分归集恒等式对账报告（原始总学分与已获/挂科/重修去重/未匹配之和校验）。"""
     raw_total_credit: float
     earned_credit: float
     failed_excluded: float
@@ -77,6 +96,7 @@ class ReconciliationReport(BaseModel):
 
 
 class GpaSummary(BaseModel):
+    """加权平均绩点、均分、分学期排名及高低分课程汇总。"""
     weighted_gpa: float | None = None
     weighted_avg_score: float | None = None
     gpa_credits: float = 0.0
@@ -93,6 +113,7 @@ class GpaSummary(BaseModel):
 
 
 class CreditAnalyzeResponse(BaseModel):
+    """学分归集完整分析响应（含模块进度、GPA、挂科/重修补考、通识明细与免责声明）。"""
     student_hash: str
     major: str
     grade: int | None = None
@@ -115,6 +136,7 @@ class CreditAnalyzeResponse(BaseModel):
 
 
 class LatestCreditResponse(BaseModel):
+    """当前用户最近一份已保存成绩单及实时归集摘要响应。"""
     has_data: bool
     major: str | None = None
     grade: int | None = None
@@ -123,6 +145,7 @@ class LatestCreditResponse(BaseModel):
 
 
 class GapReportResponse(BaseModel):
+    """指定模块学分缺口及未修必修/选修候选课程报告。"""
     module_code: str
     module_name: str
     earned_credit: float

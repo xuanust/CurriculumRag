@@ -1,4 +1,18 @@
-"""DeepSeek / OpenAI-compatible LLM provider with retry, semaphore, and streaming."""
+"""DeepSeek / OpenAI 兼容大语言模型 Provider（支持并发限流、重试、流式 SSE 与探针）。
+
+职责：
+- 封装非流式 `chat()` 与流式 `stream_chat()` 对话补全调用，通过信号量限制最大并发；
+- 对 429/5xx 与网络超时执行退避重试（流式场景仅在首个 token 发出前重试，防止重复输出）；
+- 解析 `stream_options.include_usage` 回填 token 消耗，并提供 `/models` 轻量探针。
+
+输入/输出：
+- 输入：OpenAI 格式 `messages` 列表及可选模型、温度、最大 token 数；
+- 输出：`LLMResponse` 对象或流式文本分片异步迭代器。
+
+上下游调用关系：
+- 上游：`QueryUnderstanding`、`Generator`、`AssertionVerifier`、`EvalService` 与 `DepsHealthCache`；
+- 下游：依赖 `httpx`、`app.core.config.Settings` 与 `app.providers.base`。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +35,7 @@ _RETRY_DELAYS = (1.0, 3.0)
 
 @dataclass
 class LLMResponse:
+    """非流式 LLM 调用响应容器，记录生成文本、token 用量与实际模型名。"""
     content: str
     token_in: int = 0
     token_out: int = 0
@@ -28,7 +43,7 @@ class LLMResponse:
 
 
 class LLMProvider:
-    """Async + sync client for DeepSeek OpenAI-compatible chat completions."""
+    """DeepSeek OpenAI 兼容 Chat Completions 异步客户端。"""
 
     def __init__(
         self,
@@ -66,7 +81,7 @@ class LLMProvider:
         max_tokens: int | None = None,
         timeout_read: float | None = None,
     ) -> LLMResponse:
-        """Execute non-streaming chat completion with retries and semaphore."""
+        """执行非流式对话补全（含信号量限流与 429/5xx 退避重试）。"""
         if not self.available:
             raise ProviderUnavailableError("deepseek", "DEEPSEEK_API_KEY 未配置")
 
@@ -82,6 +97,7 @@ class LLMProvider:
             "max_tokens": max_tokens or self.settings.gen_max_tokens,
             "stream": False,
         }
+        # DeepSeek 思考模式会拖慢问答首字延迟并消耗额外 token，默认按配置显式关闭
         if self.settings.gen_disable_thinking:
             payload["thinking"] = {"type": "disabled"}
 
@@ -151,7 +167,7 @@ class LLMProvider:
         max_tokens: int | None = None,
         usage_out: dict[str, int] | None = None,
     ) -> AsyncIterator[str]:
-        """Stream chat completion tokens; retries before first chunk on 429/5xx."""
+        """流式产出生成文本分片；仅在首个分片发出前对 429/5xx/超时执行重试。"""
         if not self.available:
             raise ProviderUnavailableError("deepseek", "DEEPSEEK_API_KEY 未配置")
 
@@ -168,6 +184,7 @@ class LLMProvider:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        # DeepSeek 思考模式会拖慢问答首字延迟并消耗额外 token，默认按配置显式关闭
         if self.settings.gen_disable_thinking:
             payload["thinking"] = {"type": "disabled"}
 
@@ -197,6 +214,7 @@ class LLMProvider:
                                 yield chunk
                         return
                 except ProviderError as exc:
+                    # 一旦已向下游吐出部分文本便不再重试，避免前端出现重复拼接内容
                     if emitted_any or not exc.retryable or attempt >= len(_RETRY_DELAYS):
                         raise
                     await asyncio.sleep(_RETRY_DELAYS[attempt])
@@ -210,6 +228,7 @@ class LLMProvider:
     async def _iter_sse_resp(
         self, resp: httpx.Response, usage_out: dict[str, int] | None
     ) -> AsyncIterator[str]:
+        """解析上游 OpenAI 兼容 SSE 响应流，提取文本增量并可选回填 token 消耗。"""
         if resp.status_code in (429, 500, 502, 503, 504):
             body = await resp.aread()
             raise ProviderError(
@@ -249,7 +268,7 @@ class LLMProvider:
                 yield text
 
     async def probe(self) -> dict[str, Any]:
-        """Lightweight reachability check for /api/health/deps."""
+        """调用 `/models` 执行轻量级可达性探测并核查目标生成模型是否在列表中。"""
         if not self.available:
             return {
                 "reachable": False,

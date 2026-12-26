@@ -1,3 +1,10 @@
+/*
+ * 全局基础样式与设计变量
+ * - 职责：定义系统级 CSS 变量、视口全高布局容器（.app-shell / .app-main / .page-container）以及 Markdown 引用上标样式（.cite-sup）。
+ * - 上下游依赖：由 `main.ts` 全局引入，供所有视图与 `utils/markdown.ts` 渲染输出复用。
+ */
+
+/* 设计令牌：背景、边框、主色、提示与危险语义色 */
 :root {
   --crag-bg: #f4f6fa;
   --crag-surface: #ffffff;
@@ -28,6 +35,7 @@ body,
   color: var(--crag-text);
 }
 
+/* 视口级纵向 Flex 外壳与主滚动区 */
 .app-shell {
   display: flex;
   flex-direction: column;
@@ -41,12 +49,14 @@ body,
   min-height: 0;
 }
 
+/* 标准页面定宽居中容器 */
 .page-container {
   max-width: 1440px;
   margin: 0 auto;
   padding: 16px 20px 32px;
 }
 
+/* 问答正文内联溯源引用上标按钮 [n]，样式与 utils/markdown.ts 生成标签对应 */
 .cite-sup {
   display: inline-flex;
   align-items: center;

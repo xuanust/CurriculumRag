@@ -1,8 +1,14 @@
+/**
+ * 前端路由配置与全局权限守卫
+ * - 职责：声明公开认证页、学生前台与管理后台全部路由，并通过 `beforeEach` 守卫完成登录态初始化、未登录跳转与角色鉴权（user / admin / super_admin）。
+ * - 上下游依赖：被 `main.ts` 挂载；依赖 `stores/auth.ts` 与 `types/api.ts` 中的 `UserRole`，按需懒加载 `views/*.vue`。
+ */
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import type { UserRole } from '@/types/api'
 
+/** 扩展 Vue Router 元信息字段，支持标题、公开访问、顶栏显隐与角色控制 */
 declare module 'vue-router' {
   interface RouteMeta {
     title?: string
@@ -14,6 +20,7 @@ declare module 'vue-router' {
   }
 }
 
+/** 全局路由表：按公开认证、学生前台、管理员后台、主管理员专属四层划分 */
 const routes: RouteRecordRaw[] = [
   {
     path: '/login',
@@ -111,6 +118,13 @@ const router = createRouter({
   routes,
 })
 
+/**
+ * 前置路由守卫：
+ * 1. 首次进入时异步恢复登录态（调用 `/api/auth/me`）；
+ * 2. 已登录访问公开页时重定向至角色默认首页；
+ * 3. 未登录访问受保护页时跳转登录页并保留 `redirect`；
+ * 4. 按 `meta.roles` 拦截越权访问。
+ */
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
   if (!authStore.initialized) {
@@ -145,6 +159,7 @@ router.beforeEach(async (to) => {
   return true
 })
 
+/** 后置守卫：根据路由元信息同步浏览器文档标题 */
 router.afterEach((to) => {
   const title = to.meta?.title ? `${String(to.meta.title)} - 课程培养方案 RAG` : '课程培养方案 RAG'
   document.title = title

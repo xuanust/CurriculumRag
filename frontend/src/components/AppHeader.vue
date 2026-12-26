@@ -1,5 +1,12 @@
+<!--
+  全局顶部导航栏组件
+  职责：展示品牌标识、学生端主导航（问答 / 学分分析）、管理员专属服务状态探活气泡、Debug 校验透视开关、前后台切换及账号下拉菜单；处于 `/admin` 路由下渲染管理子导航。
+  关联接口：`/api/health`、`/api/health/deps`、`/api/auth/logout`。
+  上下游依赖：被 `App.vue` 挂载；依赖 `components/UserProfileDialog.vue`、`stores/admin.ts` 与 `stores/auth.ts`。
+-->
 <template>
   <header class="crag-header">
+    <!-- 主导航栏：品牌与学生前台入口 + 右侧诊断/账户区 -->
     <div class="header-main">
       <div class="header-left">
         <router-link :to="authStore.defaultHomePath" class="brand">
@@ -20,7 +27,7 @@
       </div>
 
       <div class="header-right">
-        <!-- Admin-only diagnostics & workspace toggle -->
+        <!-- 管理员专属：服务健康探活、校验透视开关与前后台切换 -->
         <template v-if="authStore.isAdmin">
           <el-popover placement="bottom-end" :width="340" trigger="click">
             <template #reference>
@@ -136,7 +143,7 @@
           </el-button>
         </template>
 
-        <!-- Account Menu (All Roles) -->
+        <!-- 通用账号下拉菜单（个人资料 / 修改密码 / 退出登录） -->
         <el-dropdown v-if="authStore.user" trigger="click" @command="handleAccountCommand">
           <button type="button" class="user-trigger">
             <el-icon><User /></el-icon>
@@ -169,7 +176,7 @@
       </div>
     </div>
 
-    <!-- Admin Sub Navigation -->
+    <!-- 管理后台二级子导航（仅管理员位于 /admin/* 路由时显示） -->
     <div v-if="authStore.isAdmin && isAdminRoute" class="admin-subnav">
       <div class="admin-subnav-inner">
         <div class="subnav-links">
@@ -218,6 +225,7 @@
       </div>
     </div>
 
+    <!-- 个人中心与改密弹窗 -->
     <UserProfileDialog v-model="profileDialogVisible" />
   </header>
 </template>
@@ -245,9 +253,11 @@ const router = useRouter()
 const adminStore = useAdminStore()
 const authStore = useAuthStore()
 
+// 个人资料弹窗显隐与当前是否位于管理后台路由
 const profileDialogVisible = ref(false)
 const isAdminRoute = computed(() => route.path.startsWith('/admin'))
 
+/** 主动探测 DeepSeek / Embedding / Rerank 外部模型依赖可达性 */
 async function probeDeps() {
   try {
     await adminStore.fetchDepsHealth(true)
@@ -256,6 +266,7 @@ async function probeDeps() {
   }
 }
 
+/** 处理右上角账号下拉菜单指令（打开个人中心 / 退出登录） */
 async function handleAccountCommand(cmd: string) {
   if (cmd === 'profile') {
     profileDialogVisible.value = true
@@ -268,6 +279,7 @@ async function handleAccountCommand(cmd: string) {
 </script>
 
 <style scoped>
+/* 顶部导航栏固定高度、主/子导航及状态探活气泡样式 */
 .crag-header {
   background: #ffffff;
   border-bottom: 1px solid #e2e8f0;

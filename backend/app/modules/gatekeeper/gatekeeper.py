@@ -1,4 +1,9 @@
-"""Dual-gate refusal decision and citation card builder (§4.10)."""
+"""双闸门拒答决策与可溯源引用卡片构建模块（§4.10）。
+
+输入：`QueryIntent`、`VersionRef`、重排候选 `Candidate` 列表、生成文本及 `VerifyResult`。
+输出：`GateDecision`（放行/降级/拒答及原因）以及顺序重编号后的正文与引用卡片列表。
+上下游：由 `ChatPipeline` 调用，串联检索前、重排后与核验后三道防线，并输出前端渲染所需的引用结构。
+"""
 from __future__ import annotations
 
 import re
@@ -24,6 +29,8 @@ _CITE_REF_RE = re.compile(r"\[(\d+)\]")
 
 @dataclass
 class GateDecision:
+    """单道闸门的放行/降级/拒答决策及前端展示文案。"""
+
     allowed: bool
     action: str = "pass"  # pass | degrade | refuse
     refusal_code: str | None = None
@@ -33,12 +40,13 @@ class GateDecision:
 
 
 class Gatekeeper:
-    """Gate 1a (pre-retrieval), Gate 1b (post-rerank), Gate 2 (post-verify)."""
+    """双闸门控制器：Gate 1a（检索前）、Gate 1b（重排后）、Gate 2（核验后）。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
     def gate1a(self, intent: QueryIntent, version_ref: VersionRef) -> GateDecision:
+        """检索前闸门：前置拦截范围外问题与未入库培养方案版本。"""
         if intent.intent == "out_of_scope":
             return GateDecision(
                 allowed=False,
@@ -88,7 +96,9 @@ class Gatekeeper:
         has_credit_result: bool = False,
         context_toggle_hint: str | None = None,
     ) -> GateDecision:
+        """重排后闸门：校验召回非空、目标实体覆盖率与相关性得分阈值。"""
         scope = f"{version_ref.major}{version_ref.grade}版培养方案"
+        # 已产出确定性学分归集结果时直接放行，避免纯个人成绩查询因方案切片得分低被误拒
         if has_credit_result:
             return GateDecision(allowed=True, searched_scope=scope)
         if not candidates:
@@ -115,7 +125,7 @@ class Gatekeeper:
                 searched_scope=scope,
             )
 
-        # Entity coverage check first when question explicitly targets an entity
+        # 优先校验实体覆盖：提问显式指向某门课程时，须确保目标编码已被召回
         strict_entity = (
             self.settings.gate1_entity_strict
             if entity_strict is None
@@ -141,6 +151,7 @@ class Gatekeeper:
             if known_codes:
                 recalled_codes = {c.course_code for c in candidates if c.course_code}
                 missing = known_codes - recalled_codes
+                # 固定长度切块等无 course_code 元数据的场景下，允许回退检查候选原文是否包含编码/课名
                 if missing and allow_text_entity_match:
                     all_text = "\n".join(c.text for c in candidates)
                     missing = {
@@ -172,13 +183,14 @@ class Gatekeeper:
             recalled_codes = {c.course_code for c in candidates if c.course_code}
             exact_code_covered = known_codes.issubset(recalled_codes)
 
+        # 精确课程编码已覆盖时适当放宽最低相关度阈值（最高不超过 0.12），降低误拒
         min_score = (
             min(self.settings.gate1_min_score, 0.12)
             if exact_code_covered
             else self.settings.gate1_min_score
         )
 
-        # Relevance score threshold (never use max-scaled BM25)
+        # 相关性阈值判断（严格禁止使用 max 缩放后的 BM25 分数以免噪声通过）
         if used_rerank:
             top_rerank = max(
                 (c.rerank_score for c in candidates if c.rerank_score is not None),
@@ -205,7 +217,7 @@ class Gatekeeper:
         else:
             top_dense = max((c.dense_score for c in candidates), default=0.0)
             top_bm25 = max((c.bm25_raw_score for c in candidates), default=0.0)
-            # In no_rerank fallback, accept if either dense >= min_score or raw BM25 >= bm25_min_raw_score
+            # 无重排降级路径：稠密分达到阈值或原始 BM25 分达到下限任一满足即可放行
             if (
                 top_dense < min_score
                 and top_bm25 < self.settings.bm25_min_raw_score
@@ -236,6 +248,7 @@ class Gatekeeper:
         citations: list[dict[str, Any]],
         version_ref: VersionRef,
     ) -> GateDecision:
+        """核验后闸门：依据 `VerifyResult` 决定最终放行、带横幅降级或拒答并提示原文页码。"""
         scope = f"{version_ref.major}{version_ref.grade}版培养方案"
         if verify_result.action == "refuse":
             page_hint = (
@@ -268,7 +281,7 @@ class Gatekeeper:
 
 
 class CitationBuilder:
-    """Builds traceable citation cards matching §4.10."""
+    """构建可溯源引用卡片，并负责引用角标顺序重排与悬空引用清理（§4.10）。"""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
@@ -280,6 +293,7 @@ class CitationBuilder:
         *,
         max_citations: int | None = None,
     ) -> tuple[list[dict[str, Any]], list[tuple[int, Candidate]]]:
+        """按答案中首次出现的 `[n]` 索引提取引用卡片（保持原始编号，不改写正文）。"""
         limit = max_citations or self.settings.citation_max
         referenced: list[int] = []
         for m in _CITE_REF_RE.finditer(answer):
@@ -328,7 +342,7 @@ class CitationBuilder:
         *,
         max_citations: int | None = None,
     ) -> tuple[str, list[dict[str, Any]], list[tuple[int, Candidate]]]:
-        """Renumber inline [n] citations sequentially to [1..K] and strip dangling refs."""
+        """将正文内联 `[n]` 顺序重排为 `[1..K]`，并剥离越界或超出上限的悬空引用角标。"""
         limit = max_citations or self.settings.citation_max
         referenced: list[int] = []
         for m in _CITE_REF_RE.finditer(answer):
@@ -336,6 +350,7 @@ class CitationBuilder:
             if 1 <= idx <= len(candidates) and idx not in referenced:
                 referenced.append(idx)
 
+        # 若回答未含任何合法角标，兜底挂接首条候选为引用卡片，但不修改正文
         fallback_only = False
         if not referenced and candidates:
             referenced = [1]
@@ -343,6 +358,7 @@ class CitationBuilder:
 
         selected_indices = referenced[:limit]
         idx_map = {old_idx: new_idx for new_idx, old_idx in enumerate(selected_indices, start=1)}
+        # 仅剥离 1..max_marker 范围内的悬空角标，避免误删正文中大号方括号数字
         max_marker = max(len(candidates), 30)
 
         if fallback_only:
