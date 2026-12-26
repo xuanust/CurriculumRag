@@ -1,0 +1,20 @@
+# 未来接入域名启用 HTTPS 时的 Caddy 反向代理配置
+# 使用方式：
+#   1. 将域名 A 记录解析到云服务器公网 IP，安全组放行 80 / 443
+#   2. 在 .env 中设置 DOMAIN=你的域名，并将 APP_PORT 改为 127.0.0.1:8080（或收紧 8080 安全组）
+#   3. 执行：docker compose --profile https up -d
+
+{$DOMAIN} {
+    encode gzip zstd
+
+    # 关键：关闭 SSE 流式响应缓冲，确保问答逐字流式输出
+    reverse_proxy api:8000 {
+        flush_interval -1
+    }
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}

@@ -50,3 +50,8 @@ Thumbs.db
 
 # ---- WorkBuddy ----
 .workbuddy/
+
+# ---- 云端部署快照与打包 ----
+deploy_bundle/
+*.tar.gz
+*.tgz

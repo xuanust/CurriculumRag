@@ -106,10 +106,38 @@ def list_public_documents(
 
 
 def _resolve_doc_file(file_path: str) -> Path | None:
-    """按绝对路径、当前目录、`BACKEND_DIR`、`REPO_ROOT` 顺序定位文档物理文件。"""
+    """按绝对路径、跨平台相对路径及文件名兜底目录定位文档物理文件（兼容 Windows 迁移至 Linux 容器）。"""
+    if not file_path:
+        return None
+    normalized = file_path.replace("\\", "/")
     p = Path(file_path)
-    candidates = [p] if p.is_absolute() else [p, BACKEND_DIR / p, REPO_ROOT / p]
+    p_norm = Path(normalized)
+    candidates: list[Path] = []
+    for base_p in (p, p_norm):
+        if base_p.is_absolute():
+            candidates.append(base_p)
+        else:
+            candidates.extend([base_p, BACKEND_DIR / base_p, REPO_ROOT / base_p])
+
+    # 若原路径来自另一台操作系统（如 E:\CurriculumRag\docs\xxx.pdf），按文件名在标准目录兜底查找
+    filename = normalized.rsplit("/", 1)[-1].strip()
+    if filename:
+        data_dir = get_settings().data_path
+        candidates.extend(
+            [
+                data_dir / "raw" / filename,
+                data_dir / "uploads" / filename,
+                REPO_ROOT / "docs" / filename,
+                BACKEND_DIR / "docs" / filename,
+            ]
+        )
+
+    seen: set[str] = set()
     for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
         if cand.is_file():
             return cand
     return None

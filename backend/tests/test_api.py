@@ -36,6 +36,12 @@ def test_legacy_routes_removed_and_health_is_local_only(
 ):
     seed_minimal_plans(db_session)
 
+    # Windows-originated absolute PDF path should resolve via cross-platform basename fallback
+    from app.api.routes_admin import _resolve_doc_file
+
+    resolved_pdf = _resolve_doc_file(r"E:\CurriculumRag\docs\软件学院2020培养方案.pdf")
+    assert resolved_pdf is not None and resolved_pdf.is_file()
+
     # Confirm legacy MVP routes do not exist
     assert client.post("/api/chat", json={"question": "hi"}).status_code == 404
     assert client.post("/api/admin/ingest").status_code == 404

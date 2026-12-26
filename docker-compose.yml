@@ -1,0 +1,62 @@
+# ==============================================================================
+# CurriculumRAG 云服务器单容器部署编排（适配 Linux 2C2G + 2G Swap）
+# - 默认公网 IP HTTP 模式：docker compose up -d --build
+#   浏览器访问：http://<公网IP>:8080（或修改 .env 中 APP_PORT）
+# - 未来接入域名启用 HTTPS（自动申请证书）：
+#   DOMAIN=rag.example.com docker compose --profile https up -d
+# ==============================================================================
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: curriculum-rag-api:${APP_VERSION:-2.0.0}
+    container_name: curriculum-rag-api
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8080}:8000"
+    env_file:
+      - .env
+    environment:
+      - DB_PATH=data/curriculum.db
+      - DATA_DIR=data
+      - TZ=Asia/Shanghai
+    volumes:
+      # 持久化 SQLite 数据库、BM25 缓存、.jwt_secret 与 RSA 私钥
+      - ./data:/app/backend/data
+    mem_limit: 1536m
+    memswap_limit: 2560m
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  # 可选：未来接入域名时启用 HTTPS 反向代理（默认不启动）
+  caddy:
+    image: caddy:2-alpine
+    container_name: curriculum-rag-caddy
+    profiles:
+      - https
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN:-localhost}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+volumes:
+  caddy_data:
+  caddy_config:

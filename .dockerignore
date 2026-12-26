@@ -1,0 +1,43 @@
+# 版本控制与编辑器
+.git
+.gitignore
+.idea
+.vscode
+.workbuddy
+
+# 本地 Python 隔离环境与缓存
+.venv
+venv
+env
+.python
+.tools
+.uv-cache
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+
+# 前端依赖与本地构建产物（镜像 Stage 1 现场构建）
+frontend/node_modules
+frontend/dist
+
+# 运行数据、密钥与环境变量（数据库通过卷挂载，密钥通过 env_file 注入）
+data
+backend/data
+deploy_bundle
+.env
+.env.*
+!.env.example
+
+# 评测与打包归档
+eval
+*.tar.gz
+*.tgz
+*.zip
+*.log
+
+# docs/ 中仅保留原始培养方案 PDF（供 EvidenceDrawer 在线预览），排除文档与截图
+docs/*.md
+docs/*.txt
+docs/*.png
