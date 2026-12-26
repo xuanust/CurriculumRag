@@ -867,6 +867,13 @@ class Parser:
                 continue
 
             is_sub = _is_subtotal_row(row_cells, profile.subtotal_keywords)
+            is_credit_summary_tbl = (
+                "课程编码" not in unique_headers
+                and "课程名称" not in unique_headers
+                and any("课程体系" in h for h in unique_headers)
+            )
+            if is_sub and is_credit_summary_tbl and "总计" in joined_row and "小计" not in joined_row:
+                is_sub = False
             cells_dict: dict[str, str] = {}
             inherited_fields: list[str] = []
 

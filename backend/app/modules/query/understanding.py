@@ -22,15 +22,20 @@ _COREF_PRONOUNS = (
     "她",
     "这门",
     "那门",
+    "这两门",
+    "这几门",
+    "这些课",
     "该课",
     "这个",
     "那个",
+    "其中",
+    "上述",
     "上面",
     "刚才",
     "前者",
     "后者",
 )
-_COREF_LEAD_RE = re.compile(r"^(?:还有|那|呢|以及|另外)\b")
+_COREF_LEAD_RE = re.compile(r"^(?:还有|那么|那|至于|另外|以及|其中|除此以外|除此之外)")
 _YEAR_RE = re.compile(r"(20\d{2})\s*[级版年]?")
 
 _CREDIT_RE = re.compile(

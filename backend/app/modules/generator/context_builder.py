@@ -61,7 +61,16 @@ class ContextBuilder:
                 lines.append("邻近表格行：")
                 for r in rows[lo:hi]:
                     cells = r.get("cells") or {}
-                    summary = "；".join(f"{k}:{v}" for k, v in cells.items() if v)
+                    is_wide = len(cells) > 14
+                    summary_parts: list[str] = []
+                    for k, v in cells.items():
+                        if not v:
+                            continue
+                        if is_wide and k.startswith("列") and (k == "列" or k[1:].lstrip("_").isdigit()):
+                            continue
+                        label = "课程类别" if (k == "列" and not is_wide) else k
+                        summary_parts.append(f"{label}:{v}")
+                    summary = "；".join(summary_parts)
                     tag = " [小计]" if r.get("is_subtotal") else ""
                     lines.append(f"- 第{r.get('row_no')}行{tag}：{summary}")
         for fn in footnotes:

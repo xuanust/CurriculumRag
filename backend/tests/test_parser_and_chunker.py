@@ -35,7 +35,8 @@ def test_real_2020_and_2024_pdfs_parse_and_chunk():
     chunks20 = chunker.chunk_document(
         res20.blocks, major="软件工程", grade=2020, doc_code="SE-2020-PLAN-v1"
     )
-    assert any(c.is_subtotal == 1 for c in chunks20)
+    total_rows_20 = [c for c in chunks20 if "课程体系：总计" in c.text]
+    assert total_rows_20 and all(c.is_subtotal == 0 for c in total_rows_20)
     assert any("【" in c.text and "学分：" in c.text for c in chunks20 if c.chunk_type == "table_row")
 
     res24 = parser.parse_document(p24, "SE-2024-PLAN-v1")

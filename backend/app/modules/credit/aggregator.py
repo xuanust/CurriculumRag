@@ -22,6 +22,22 @@ from app.schemas.credit import (
 
 _PASS_FAIL_RAW_SET = {"P", "PASS", "通过", "合格"}
 _REQUIRED_DEFAULT_MODULES = {"公共基础课", "专业平台课", "专业基础课", "创新创业教育课"}
+_PROFESSIONAL_MODULES = {"专业平台课", "专业基础课", "专业核心课", "个性选修课", "专业选修课"}
+_SEASON_ORDER = {"夏": 0, "秋": 1, "冬": 2, "春": 3}
+
+
+def _is_retake_or_makeup(rec: StudentTranscript) -> bool:
+    nat = (rec.exam_nature or "").strip()
+    rsem = (rec.retake_semester or "").strip()
+    return bool(rsem) or ("重修" in nat) or ("补考" in nat)
+
+
+def _semester_sort_key(sem: str) -> tuple[str, int, str]:
+    s = (sem or "").strip()
+    m = re.match(r"^(20\d{2}-20\d{2})([春夏秋冬])", s)
+    if m:
+        return (m.group(1), _SEASON_ORDER.get(m.group(2), 9), s)
+    return ("9999-9999", 9, s)
 
 # 2020版《原则意见》p3-p4 & p6 附件1：7个通识模块，至少跨4个模块修满10学分
 _SCIENCE_ENG_MAJORS = {"软件工程", "网络空间安全"}
@@ -485,6 +501,7 @@ class CreditAggregator:
         ambiguous_list: list[dict[str, Any]] = []
         unmatched_list: list[dict[str, Any]] = []
         failed_courses: list[dict[str, Any]] = []
+        retake_makeup_courses: list[dict[str, Any]] = []
         gen_ed_groups: dict[str, dict[str, Any]] = {}
         gpa_num_sum = 0.0
         gpa_cred_sum = 0.0
@@ -526,12 +543,30 @@ class CreditAggregator:
                     retake_dedup += rec.credit
 
             # GPA & score statistics on deduplicated winner (excluding pass/fail P courses)
+            is_rm_winner = had_prior_fail or _is_retake_or_makeup(winner)
             if winner.is_passed:
                 passed_cnt += 1
-                if had_prior_fail:
+                if is_rm_winner:
                     retake_passed_cnt += 1
             else:
                 failed_cnt += 1
+
+            if is_rm_winner:
+                rm_entry: dict[str, Any] = {
+                    "course_code": winner.course_code_norm or winner.course_code_raw,
+                    "course_name": winner.course_name_raw,
+                    "credit": winner.credit,
+                    "score_raw": winner.score_raw,
+                    "grade_point": winner.grade_point,
+                    "semester": winner.semester,
+                    "exam_nature": winner.exam_nature or ("重修" if had_prior_fail else None),
+                    "retake_semester": winner.retake_semester,
+                    "module_code": winner.module_code,
+                    "is_passed": bool(winner.is_passed),
+                }
+                if winner.course_name_norm and winner.course_name_norm != winner.course_name_raw:
+                    rm_entry["plan_name"] = winner.course_name_norm
+                retake_makeup_courses.append(rm_entry)
 
             is_pf = _is_pass_fail_course(winner)
             gp_val = winner.grade_point
@@ -577,17 +612,20 @@ class CreditAggregator:
             # Account for winner
             if not winner.is_passed:
                 failed_excluded += winner.credit
-                failed_courses.append(
-                    {
-                        "course_code": winner.course_code_norm or winner.course_code_raw,
-                        "course_name": winner.course_name_norm or winner.course_name_raw,
-                        "credit": winner.credit,
-                        "score_raw": winner.score_raw,
-                        "semester": winner.semester,
-                        "module_code": winner.module_code,
-                        "gen_ed_category": winner.gen_ed_category,
-                    }
-                )
+                fc_entry: dict[str, Any] = {
+                    "course_code": winner.course_code_norm or winner.course_code_raw,
+                    "course_name": winner.course_name_raw,
+                    "credit": winner.credit,
+                    "score_raw": winner.score_raw,
+                    "semester": winner.semester,
+                    "exam_nature": winner.exam_nature,
+                    "retake_semester": winner.retake_semester,
+                    "module_code": winner.module_code,
+                    "gen_ed_category": winner.gen_ed_category,
+                }
+                if winner.course_name_norm and winner.course_name_norm != winner.course_name_raw:
+                    fc_entry["plan_name"] = winner.course_name_norm
+                failed_courses.append(fc_entry)
                 continue
 
             if winner.module_code == "通识教育课":
@@ -766,8 +804,14 @@ class CreditAggregator:
                 "earned_credits": round(s["earned_credits"], 1),
                 "course_count": s["course_count"],
             }
-            for s in sorted(sem_stats.values(), key=lambda x: x["semester"])
+            for s in sorted(sem_stats.values(), key=lambda x: _semester_sort_key(x["semester"]))
         ]
+        graded_sems = [s for s in by_semester_out if s["weighted_gpa"] is not None]
+        best_semester = max(graded_sems, key=lambda s: s["weighted_gpa"]) if graded_sems else None
+        worst_semester = min(graded_sems, key=lambda s: s["weighted_gpa"]) if graded_sems else None
+        gpa_credits_note = (
+            "计入绩点学分已剔除 P/通过制无绩点课程，且未通过课程按 0 绩点计入分母，因此计入绩点学分可能高于已获得学分。"
+        )
         highest_courses = sorted(
             [c for c in ranked_for_hl if c["is_passed"]],
             key=lambda c: (
@@ -792,22 +836,60 @@ class CreditAggregator:
             failed_course_count=failed_cnt,
             retake_passed_count=retake_passed_cnt,
             by_semester=by_semester_out,
+            best_semester=best_semester,
+            worst_semester=worst_semester,
+            gpa_credits_note=gpa_credits_note,
             highest_courses=highest_courses,
             lowest_passed_courses=lowest_passed_courses,
         )
         gen_ed_breakdown = list(gen_ed_groups.values())
+        baselined_mods = [m for m in modules_out if m.required_credit is not None]
+        if baselined_mods:
+            total_required: float | None = round(
+                sum(float(m.required_credit or 0.0) for m in baselined_mods), 1
+            )
+            total_module_gap: float | None = round(
+                sum(max(0.0, float(m.gap)) for m in baselined_mods if m.gap is not None), 1
+            )
+            total_net_diff: float | None = round(
+                max(0.0, total_required - round(matched_earned, 1)), 1
+            )
+            excess_note = (
+                "由于某模块超修的学分通常不可跨模块抵扣其他模块缺口，"
+                "未修满模块缺口合计可能大于「总要求学分 − 已归集学分」的净差值。"
+            )
+            if baseline_missing:
+                total_gap_note = (
+                    f"总要求学分 {total_required:g} 为已建档模块要求学分之和（不含未建档模块：{', '.join(baseline_missing)}）。"
+                    + excess_note
+                )
+            else:
+                total_gap_note = (
+                    f"总要求学分 {total_required:g} 为全部已建档模块（含非学位学分）要求学分之和。"
+                    + excess_note
+                )
+        else:
+            total_required = None
+            total_module_gap = None
+            total_net_diff = None
+            total_gap_note = "暂无已建档模块要求学分，暂不计算总缺口。"
 
         return CreditAnalyzeResponse(
             student_hash=student_hash,
             major=target_major,
             grade=grade,
             total_earned=round(matched_earned, 1),
+            total_required=total_required,
+            total_module_gap=total_module_gap,
+            total_net_diff=total_net_diff,
+            total_gap_note=total_gap_note,
             modules=modules_out,
             baseline_missing=baseline_missing,
             ambiguous=ambiguous_list,
             unmatched=unmatched_list,
             gpa_summary=gpa_summary,
             failed_courses=failed_courses,
+            retake_makeup_courses=retake_makeup_courses,
             gen_ed_breakdown=gen_ed_breakdown,
             reconciliation=reconciliation,
             warnings=warnings,
@@ -843,6 +925,8 @@ class CreditAggregator:
         taken_by_mod: dict[str, list[dict[str, Any]]] = {}
         taken_codes: set[str] = set()
         taken_names: set[str] = set()
+        taken_by_title: dict[str, dict[str, Any]] = {}
+        all_winners: list[StudentTranscript] = []
         for _gkey, items in grouped.items():
             if self.settings.dedup_policy == "latest":
                 _, winner = max(
@@ -853,33 +937,75 @@ class CreditAggregator:
             else:
                 _, winner = max(items, key=lambda x: _score_rank_tuple(x[1], x[0]))
 
+            all_winners.append(winner)
             if not winner.is_passed:
                 continue
             ccode = (winner.course_code_norm or winner.course_code_raw or "").upper()
-            cname = winner.course_name_norm or winner.course_name_raw
+            raw_name = winner.course_name_raw
+            norm_name = winner.course_name_norm or raw_name
             if ccode:
                 taken_codes.add(ccode)
-            taken_names.add(_norm_course_title_key(cname))
+            raw_key = _norm_course_title_key(raw_name)
+            norm_key = _norm_course_title_key(norm_name)
+            taken_names.add(raw_key)
+            taken_names.add(norm_key)
             mod_key = winner.module_code or "未归集模块"
+            title_info = {
+                "code": ccode or None,
+                "name": raw_name,
+                "credit": winner.credit,
+                "score": winner.score_raw,
+                "module": mod_key,
+            }
+            taken_by_title.setdefault(raw_key, title_info)
+            taken_by_title.setdefault(norm_key, title_info)
+
             item_dict: dict[str, Any] = {
                 "code": ccode or None,
-                "name": cname,
+                "name": raw_name,
                 "credit": winner.credit,
                 "score": winner.score_raw,
                 "gp": winner.grade_point,
                 "sem": winner.semester,
             }
+            if norm_name and norm_name != raw_name:
+                item_dict["plan_name"] = norm_name
+            if winner.exam_nature and winner.exam_nature != "正常考试":
+                item_dict["exam_nature"] = winner.exam_nature
+            if winner.retake_semester:
+                item_dict["retake_sem"] = winner.retake_semester
             if winner.gen_ed_category:
                 item_dict["gen_ed_cat"] = winner.gen_ed_category
             taken_by_mod.setdefault(mod_key, []).append(item_dict)
 
         missing_by_mod: dict[str, dict[str, Any]] = {}
+        out_of_plan_courses: list[dict[str, Any]] = []
         if grade is not None:
             all_courses = (
                 db.query(Course)
                 .filter(Course.major == target_major, Course.grade == grade)
                 .all()
             )
+            plan_codes = {c.course_code.upper() for c in all_courses if c.course_code}
+            plan_titles = {_norm_course_title_key(c.course_name_std) for c in all_courses if c.course_name_std}
+            for w in all_winners:
+                if (w.module_code or "") not in _PROFESSIONAL_MODULES:
+                    continue
+                wcode = (w.course_code_raw or "").upper()
+                wtitle = _norm_course_title_key(w.course_name_raw)
+                if wcode and wcode not in plan_codes and wtitle not in plan_titles:
+                    out_of_plan_courses.append(
+                        {
+                            "code": wcode,
+                            "name": w.course_name_raw,
+                            "credit": w.credit,
+                            "score": w.score_raw,
+                            "module_code": w.module_code,
+                            "is_passed": bool(w.is_passed),
+                            "note": f"该课程未在{target_major}{grade}版培养方案课程表中收录（可能属后续修订版本开课，以教务口径为准）",
+                        }
+                    )
+
             has_non_deg = any(m.module_code == "非学位课程" for m in summary.modules)
             mod_by_code = {m.module_code: m for m in summary.modules}
             q_lower = question or ""
@@ -901,9 +1027,33 @@ class CreditAggregator:
                     continue
                 unpassed_req: list[dict[str, Any]] = []
                 unpassed_elec: list[dict[str, Any]] = []
+                cross_module_matched: list[dict[str, Any]] = []
                 for c in pool:
                     code_up = c.course_code.upper()
-                    if code_up in taken_codes or _norm_course_title_key(c.course_name_std) in taken_names:
+                    tkey = _norm_course_title_key(c.course_name_std)
+                    if code_up in taken_codes:
+                        continue
+                    if tkey in taken_by_title:
+                        hit = taken_by_title[tkey]
+                        if hit["module"] != mcode:
+                            cross_module_matched.append(
+                                {
+                                    "plan_code": code_up,
+                                    "plan_name": c.course_name_std,
+                                    "plan_credit": c.credit,
+                                    "plan_module": mcode,
+                                    "taken_code": hit["code"],
+                                    "taken_name": hit["name"],
+                                    "taken_credit": hit["credit"],
+                                    "taken_module": hit["module"],
+                                    "taken_score": hit["score"],
+                                    "note": (
+                                        f"培养方案中列于{mcode}（{code_up}，{c.credit}学分），"
+                                        f"学生实际按{hit['code']}（{hit['credit']}学分，{hit['score']}分）归入{hit['module']}修读通过；"
+                                        "可解释两模块学分账面差额，是否等价替代以教务审核为准。"
+                                    ),
+                                }
+                            )
                         continue
                     # Drop placeholder rows with missing credit when the module already has no credit gap
                     if c.credit is None and mod_item is not None and mod_item.gap is not None and mod_item.gap <= 0:
@@ -923,15 +1073,42 @@ class CreditAggregator:
                     else:
                         unpassed_elec.append(entry)
 
-                if unpassed_req or unpassed_elec:
-                    missing_by_mod[mcode] = {
+                if unpassed_req or unpassed_elec or cross_module_matched:
+                    mod_missing_entry: dict[str, Any] = {
                         "missing_required": unpassed_req,
                         "elective_pool_unpassed_count": len(unpassed_elec),
                         "elective_pool_sample": unpassed_elec[:25],
                         "note": "elective_pool_sample 为选修池候选课程，按需选修补足缺口，非全部必修",
                     }
+                    if cross_module_matched:
+                        mod_missing_entry["cross_module_matched"] = cross_module_matched
+                    missing_by_mod[mcode] = mod_missing_entry
 
         s_dict = summary.model_dump()
+        gpa_chat = dict(s_dict["gpa_summary"] or {})
+        raw_sems = list(gpa_chat.get("by_semester") or [])
+        clean_sems = [
+            {
+                **s,
+                "weighted_gpa": (
+                    s["weighted_gpa"]
+                    if s.get("weighted_gpa") is not None
+                    else "无评分课（仅P/通过制）"
+                ),
+            }
+            for s in raw_sems
+        ]
+        ranked_sems = sorted(
+            [s for s in raw_sems if s.get("weighted_gpa") is not None],
+            key=lambda s: float(s["weighted_gpa"]),
+            reverse=True,
+        ) + [
+            {**s, "weighted_gpa": "无评分课（仅P/通过制）"}
+            for s in raw_sems
+            if s.get("weighted_gpa") is None
+        ]
+        gpa_chat["by_semester"] = clean_sems
+        gpa_chat["by_semester_ranked_by_gpa"] = ranked_sems
 
         # Deterministic gen-ed category alignment:
         # - 2020版：依据全校《原则意见》p3-p4 & p6 附件1（7模块、至少跨4模块修满10学分：学部必选3模块各2学分 + 其余4模块任选4学分）
@@ -1125,9 +1302,15 @@ class CreditAggregator:
             "major": s_dict["major"],
             "grade": s_dict["grade"],
             "total_earned": s_dict["total_earned"],
+            "total_required": s_dict["total_required"],
+            "total_module_gap": s_dict["total_module_gap"],
+            "total_net_diff": s_dict["total_net_diff"],
+            "total_gap_note": s_dict["total_gap_note"],
             "modules": s_dict["modules"],
-            "gpa_summary": s_dict["gpa_summary"],
+            "gpa_summary": gpa_chat,
             "failed_courses": s_dict["failed_courses"],
+            "retake_makeup_courses": s_dict["retake_makeup_courses"],
+            "out_of_plan_courses": out_of_plan_courses,
             "gen_ed_breakdown": s_dict["gen_ed_breakdown"],
             "gen_ed_analysis": gen_ed_analysis,
             "taken_courses_by_module": taken_by_mod,

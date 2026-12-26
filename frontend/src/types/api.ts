@@ -90,6 +90,7 @@ export interface VerifyPayload {
   weak_count: number
   weak_ratio: number
   subtotal_misuse: boolean
+  retrieve_mode?: string | null
 }
 
 export interface MessageItem {

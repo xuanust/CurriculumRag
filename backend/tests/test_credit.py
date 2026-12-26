@@ -444,3 +444,93 @@ def test_markdown_formatted_answer_verification_and_metrics(db_session):
     # Table separator / heading / disclaimer skipped; cited core lines counted as cited
     rate = compute_uncited_assertion_rate(md_answer)
     assert rate == 0.0
+
+
+def test_retake_makeup_cross_module_and_gpa_ranking():
+    from app.core.config import REPO_ROOT
+    from app.db.session import create_sqlite_engine
+    from sqlalchemy.orm import sessionmaker
+
+    real_db = REPO_ROOT / "backend" / "data" / "curriculum.db"
+    if not real_db.is_file():
+        return
+    eng = create_sqlite_engine(real_db)
+    sess = sessionmaker(bind=eng)()
+    try:
+        agg = CreditAggregator()
+        raw_txt = (REPO_ROOT / "docs" / "测试成绩单.txt").read_text(encoding="utf-8")
+        parsed = parse_paste_transcript(html=None, text=raw_txt)
+        patch4 = (
+            "20\n2023-2024春季学期\n620GT002\n体育（2）\n体育学院\n84\n1\n32\n3.3\n其它\n正常考试\n必修\n公共基础课程/\n"
+            "40\n2024-2025秋季学期\n800ZP007\n离散数学\n软件学院\n62\n4\n64\n1.7\n考试\n正常考试\n必修\n专业类平台课\n"
+            "60\n2025-2026秋季学期\n800ZX002\n软件界面艺术设计与实践\n软件学院\n80\n2\n39\n3\n考查\n正常考试\n选修\n个性/专业选修课\n"
+            "65\n2026-2027夏季学期\n800ZH008\n毕业实习\n软件学院\n85\n4\n4\n3.7\n考查\n正常考试\n必修\n专业核心课"
+        )
+        merged = parse_paste_transcript(
+            html=None, text=patch4, existing_rows=parsed.parsed_rows
+        )
+        assert len(merged.parsed_rows) == 65
+        assert merged.incomplete_rows == []
+
+        test_hash = "__unit_test_retake_cross__"
+        try:
+            agg.import_transcript(
+                sess,
+                student_hash=test_hash,
+                major="软件工程",
+                grade=2020,
+                rows=merged.parsed_rows,
+            )
+            summary = agg.summarize(sess, test_hash, grade=2020, major="软件工程")
+            assert summary.reconciliation.passed is True
+            assert summary.reconciliation.raw_total_credit == 140.5
+            assert summary.reconciliation.earned_credit == 131.0
+            assert summary.total_required == 157.5
+            assert summary.total_module_gap == 27.5
+            assert summary.total_net_diff == 26.5
+            assert "不可跨模块抵扣" in summary.total_gap_note
+            assert summary.gpa_summary is not None
+            assert summary.gpa_summary.retake_passed_count == 4
+            assert len(summary.retake_makeup_courses) == 5
+            rm_names = {c["course_name"] for c in summary.retake_makeup_courses}
+            assert rm_names == {
+                "大学物理（1）上",
+                "高等数学（1）下",
+                "英语词汇学",
+                "概率论与数理统计（1）",
+                "计算机系统基础",
+            }
+            assert summary.gpa_summary.best_semester is not None
+            assert summary.gpa_summary.worst_semester is not None
+            assert "P/通过制" in summary.gpa_summary.gpa_credits_note
+
+            profile = agg.build_chat_profile(
+                sess,
+                test_hash,
+                grade=2020,
+                major="软件工程",
+                question="专业平台课为什么差5.5学分？还有哪些重修课程？",
+            )
+            assert profile["total_required"] == 157.5
+            assert profile["total_module_gap"] == 27.5
+            # Cross-module same-name course 800ZP013 vs 800ZH021 信息管理概论 explains the 2.0 credit gap
+            plat_missing = profile["missing_courses_by_module"]["专业平台课"]
+            cm_list = plat_missing.get("cross_module_matched", [])
+            assert any(
+                x["plan_code"] == "800ZP013" and x["taken_code"] == "800ZH021"
+                for x in cm_list
+            )
+            # Out-of-plan course 800ZP025 计算机系统基础 surfaced cleanly
+            assert any(c["code"] == "800ZP025" for c in profile["out_of_plan_courses"])
+            # No None in chat by_semester; ranked descending strictly
+            ranked = profile["gpa_summary"]["by_semester_ranked_by_gpa"]
+            numeric_gpas = [
+                s["weighted_gpa"] for s in ranked if isinstance(s["weighted_gpa"], (int, float))
+            ]
+            assert numeric_gpas == sorted(numeric_gpas, reverse=True)
+            assert all(s["weighted_gpa"] is not None for s in profile["gpa_summary"]["by_semester"])
+        finally:
+            agg.clear_transcript(sess, student_hash=test_hash, major="软件工程")
+    finally:
+        sess.close()
+        eng.dispose()

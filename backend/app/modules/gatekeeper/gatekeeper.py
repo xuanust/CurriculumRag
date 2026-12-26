@@ -86,11 +86,21 @@ class Gatekeeper:
         entity_strict: bool | None = None,
         allow_text_entity_match: bool = False,
         has_credit_result: bool = False,
+        context_toggle_hint: str | None = None,
     ) -> GateDecision:
         scope = f"{version_ref.major}{version_ref.grade}版培养方案"
         if has_credit_result:
             return GateDecision(allowed=True, searched_scope=scope)
         if not candidates:
+            if context_toggle_hint and intent.intent == "credit":
+                return GateDecision(
+                    allowed=False,
+                    action="refuse",
+                    refusal_code=R_LOW_SCORE,
+                    message=context_toggle_hint,
+                    suggestion=context_toggle_hint,
+                    searched_scope=scope,
+                )
             return GateDecision(
                 allowed=False,
                 action="refuse",
@@ -175,6 +185,15 @@ class Gatekeeper:
                 default=0.0,
             )
             if top_rerank < min_score:
+                if context_toggle_hint and intent.intent == "credit":
+                    return GateDecision(
+                        allowed=False,
+                        action="refuse",
+                        refusal_code=R_LOW_SCORE,
+                        message=context_toggle_hint,
+                        suggestion=context_toggle_hint,
+                        searched_scope=scope,
+                    )
                 return GateDecision(
                     allowed=False,
                     action="refuse",
@@ -191,6 +210,15 @@ class Gatekeeper:
                 top_dense < min_score
                 and top_bm25 < self.settings.bm25_min_raw_score
             ):
+                if context_toggle_hint and intent.intent == "credit":
+                    return GateDecision(
+                        allowed=False,
+                        action="refuse",
+                        refusal_code=R_LOW_SCORE,
+                        message=context_toggle_hint,
+                        suggestion=context_toggle_hint,
+                        searched_scope=scope,
+                    )
                 return GateDecision(
                     allowed=False,
                     action="refuse",
@@ -292,3 +320,70 @@ class CitationBuilder:
                 }
             )
         return cards, cited_pairs
+
+    def normalize_and_build_citations(
+        self,
+        candidates: list[Candidate],
+        answer: str,
+        *,
+        max_citations: int | None = None,
+    ) -> tuple[str, list[dict[str, Any]], list[tuple[int, Candidate]]]:
+        """Renumber inline [n] citations sequentially to [1..K] and strip dangling refs."""
+        limit = max_citations or self.settings.citation_max
+        referenced: list[int] = []
+        for m in _CITE_REF_RE.finditer(answer):
+            idx = int(m.group(1))
+            if 1 <= idx <= len(candidates) and idx not in referenced:
+                referenced.append(idx)
+
+        fallback_only = False
+        if not referenced and candidates:
+            referenced = [1]
+            fallback_only = True
+
+        selected_indices = referenced[:limit]
+        idx_map = {old_idx: new_idx for new_idx, old_idx in enumerate(selected_indices, start=1)}
+        max_marker = max(len(candidates), 30)
+
+        if fallback_only:
+            normalized_answer = answer
+        else:
+            def _repl(match: re.Match[str]) -> str:
+                num = int(match.group(1))
+                if num in idx_map:
+                    return f"[{idx_map[num]}]"
+                if 1 <= num <= max_marker:
+                    return ""
+                return match.group(0)
+
+            normalized_answer = _CITE_REF_RE.sub(_repl, answer)
+
+        cards: list[dict[str, Any]] = []
+        cited_pairs: list[tuple[int, Candidate]] = []
+        for old_idx in selected_indices:
+            new_idx = idx_map[old_idx]
+            c = candidates[old_idx - 1]
+            cited_pairs.append((new_idx, c))
+            cards.append(
+                {
+                    "index": new_idx,
+                    "chunk_id": c.chunk_id,
+                    "doc_code": c.doc_code,
+                    "doc_title": c.doc_title,
+                    "major": c.major,
+                    "grade": c.grade,
+                    "chunk_type": c.chunk_type,
+                    "page_no": c.page_no,
+                    "path": c.path,
+                    "table_no": c.table_no,
+                    "row_no": c.row_no,
+                    "snippet": c.text[:240],
+                    "highlight": (
+                        {"char_start": c.char_start, "char_end": c.char_end}
+                        if c.char_start is not None
+                        else None
+                    ),
+                    "is_subtotal": bool(c.is_subtotal),
+                }
+            )
+        return normalized_answer, cards, cited_pairs

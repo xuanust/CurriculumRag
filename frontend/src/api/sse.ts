@@ -5,7 +5,7 @@ export interface SSEHandlers {
   onMeta?: (data: Record<string, unknown>) => void
   onDelta?: (data: { text: string }) => void
   onVerify?: (data: VerifyPayload) => void
-  onCitations?: (data: { citations: CitationCard[] }) => void
+  onCitations?: (data: { citations: CitationCard[]; content?: string }) => void
   onRefusal?: (data: {
     code: string
     message: string
@@ -46,7 +46,7 @@ function dispatchBlock(rawBlock: string, handlers: SSEHandlers): void {
       handlers.onVerify?.(parsed as unknown as VerifyPayload)
       break
     case 'citations':
-      handlers.onCitations?.(parsed as { citations: CitationCard[] })
+      handlers.onCitations?.(parsed as { citations: CitationCard[]; content?: string })
       break
     case 'refusal':
       handlers.onRefusal?.(

@@ -117,11 +117,19 @@ class Chunker:
         rows = tbl.get("rows", [])
         footnotes = tbl.get("footnotes", [])
         heading = blk.heading or f"表{table_no or ''}"
+        is_wide_matrix = len(headers) > 14
         seq = 0
 
         # 1. table_header chunk
         if headers:
-            hdr_text = f"【{heading}｜表头｜{blk.path}】\n字段：{'、'.join(headers)}"
+            disp_headers = [
+                "课程类别"
+                if (h == "列" and not is_wide_matrix)
+                else h
+                for h in headers
+                if not (is_wide_matrix and re.fullmatch(r"列(?:_\d+)?", h))
+            ]
+            hdr_text = f"【{heading}｜表头｜{blk.path}】\n字段：{'、'.join(disp_headers)}"
             out.append(
                 ChunkDraft(
                     block_order_index=blk.order_index,
@@ -145,7 +153,6 @@ class Chunker:
             )
             seq += 1
 
-        is_wide_matrix = len(headers) > 14
         # 2. table_row chunks (one row = one chunk, narrative key:value format)
         for row in rows:
             row_no = row.get("row_no")
@@ -162,12 +169,15 @@ class Chunker:
             for h in headers:
                 if h == "序号":
                     continue
+                if is_wide_matrix and re.fullmatch(r"列(?:_\d+)?", h):
+                    continue
                 val = str(cells.get(h, "") or "").strip()
                 if is_wide_matrix and not val:
                     continue
                 if not val:
                     val = "（未标注）"
-                pairs.append(f"{h}：{val}")
+                label = "课程类别" if (h == "列" and not is_wide_matrix) else h
+                pairs.append(f"{label}：{val}")
 
             if not pairs:
                 continue

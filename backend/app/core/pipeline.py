@@ -43,6 +43,30 @@ def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _extract_compare_topic(question: str, major: str) -> str:
+    """Strip compare boilerplate and version tags without leaking the other version into per-version prompts."""
+    q = (question or "").strip()
+    q = re.sub(r"^(?:请)?(?:帮我)?(?:对比|比较)(?:一下)?\s*", "", q)
+    if major:
+        q = q.replace(f"{major}专业", "").replace(major, "")
+    q = re.sub(
+        r"(?:20\d{2}\s*[级版年]?\s*(?:和|与|跟|及|、|/|vs\.?)\s*)+20\d{2}\s*[级版年]?",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    )
+    q = re.sub(r"20\d{2}\s*[级版年]", "", q)
+    q = re.sub(r"^(?:专业)?(?:的)?(?:培养方案|版本|方案)?(?:中|里|的|方面)?\s*", "", q)
+    q = re.sub(r"(?:培养方案)(?:中|里|的)?", "", q)
+    q = re.sub(
+        r"(?:有什么变化|有何变化|有哪些变化|变化是什么|有何不同|有什么不同|有什么区别|差异是什么|有哪些区别|的区别|的差异|变化)[？?]?$",
+        "是多少？",
+        q,
+    )
+    q = re.sub(r"\s+", " ", q).strip(" ，,、；;")
+    return q or (question or "").strip()
+
+
 def _log_audit(
     db: DBSession,
     event_type: str,
@@ -170,9 +194,9 @@ class ChatPipeline:
         effective_hash_probe = (
             f"uid_{user_id}" if user_id is not None else req.options.student_hash
         )
-        has_transcript = False
-        if effective_hash_probe and req.options.student_hash:
-            has_transcript = (
+        user_has_stored_transcript = False
+        if effective_hash_probe:
+            user_has_stored_transcript = (
                 db.query(StudentTranscript.id)
                 .filter(
                     StudentTranscript.student_hash == effective_hash_probe,
@@ -181,6 +205,7 @@ class ChatPipeline:
                 .first()
                 is not None
             )
+        has_transcript = user_has_stored_transcript and bool(req.options.student_hash)
 
         normalizer = CourseNormalizer(db=db, settings=self.settings)
         intent = await self.query_understanding.understand(
@@ -428,6 +453,18 @@ class ChatPipeline:
             used_rerank_flag = False
 
         # 7. Gate 1b post-rerank check
+        context_toggle_hint: str | None = None
+        if intent.intent == "credit" and not req.options.student_hash:
+            if user_has_stored_transcript:
+                context_toggle_hint = (
+                    "你已关联个人成绩单，但当前未开启「提问时携带个人学分与成绩上下文」。"
+                    "请重新勾选左侧边栏该开关后再次提问，即可获取个人学分与成绩分析。"
+                )
+            else:
+                context_toggle_hint = (
+                    "当前账号尚未导入成绩单。请先前往「学分归集分析」页面导入成绩单并开启「提问时携带个人学分与成绩上下文」后再提问。"
+                )
+
         g1b = self.gatekeeper.gate1b(
             final_candidates,
             intent,
@@ -435,6 +472,7 @@ class ChatPipeline:
             used_rerank=used_rerank_flag,
             allow_text_entity_match=allow_text_entity_match,
             has_credit_result=bool(credit_text),
+            context_toggle_hint=context_toggle_hint,
         )
         if not g1b.allowed:
             latency = int((time.perf_counter() - t0) * 1000)
@@ -611,10 +649,11 @@ class ChatPipeline:
             return
 
         full_answer = "".join(chunks_buf).strip()
+        raw_answer_before_renum = full_answer
         max_cites = (
             min(6, len(final_candidates)) if intent.intent == "credit" else None
         )
-        cards, cited_pairs = self.citation_builder.build_citations(
+        full_answer, cards, cited_pairs = self.citation_builder.normalize_and_build_citations(
             final_candidates, full_answer, max_citations=max_cites
         )
 
@@ -640,6 +679,7 @@ class ChatPipeline:
             g2 = GateDecision(allowed=True, action="pass", searched_scope=f"{major}{grade}版培养方案")
             verify_payload = verify_res.to_dict()
 
+        verify_payload["retrieve_mode"] = meta_payload["retrieve_mode"]
         yield _sse("verify", verify_payload)
 
         if eval_overrides is not None:
@@ -740,7 +780,10 @@ class ChatPipeline:
             payload={"count": len(cards), "status": final_status, "trace_id": trace_id},
             duration_ms=latency,
         )
-        yield _sse("citations", {"citations": cards})
+        cites_event_payload: dict[str, Any] = {"citations": cards}
+        if full_answer != raw_answer_before_renum:
+            cites_event_payload["content"] = full_answer
+        yield _sse("citations", cites_event_payload)
         yield _sse(
             "done",
             {
@@ -810,12 +853,24 @@ class ChatPipeline:
 
         all_cards: list[dict[str, Any]] = []
         parts_text: list[str] = []
+        compare_assertions: list[dict[str, Any]] = []
+        cmp_uns_num = 0
+        cmp_uns_ent = 0
+        cmp_uns_cls = 0
+        cmp_weak = 0
+        cmp_subtotal_misuse = False
         available = {
             v["grade"]
             for v in self.versions.available_versions(
                 db, version_ref.major, include_unanswerable=True
             )
         }
+
+        topic_q = _extract_compare_topic(intent.rewritten, version_ref.major)
+        search_q = f"{version_ref.major} {topic_q}".strip() if topic_q else intent.rewritten
+        wants_total_credit = bool(
+            re.search(r"(?:总学分|毕业(?:要求)?学分|最低(?:要求)?学分|总计学分)", topic_q)
+        )
 
         for g in version_ref.compare_grades:
             if g not in available:
@@ -827,12 +882,12 @@ class ChatPipeline:
                 continue
 
             ents_g = normalizer.scan_known_entities(
-                intent.rewritten, g, major=version_ref.major
+                search_q, g, major=version_ref.major
             )
             codes_g = [e.course_code for e in ents_g if e.course_code]
             ret = await self.retriever.retrieve(
                 db,
-                intent.rewritten,
+                search_q,
                 major=version_ref.major,
                 grade=g,
                 include_unanswerable=True,
@@ -844,14 +899,76 @@ class ChatPipeline:
             all_pre.extend(_ct(c) for c in ret.candidates)
             if use_rerank:
                 rr = await self.reranker.rerank(
-                    intent.rewritten,
+                    search_q,
                     ret.candidates,
-                    top_n=4,
+                    top_n=6,
                     required_course_codes=codes_g,
                 )
-                cands_g = rr.candidates
+                cands_g = list(rr.candidates)
             else:
-                cands_g = ret.candidates[:4]
+                cands_g = list(ret.candidates[:6])
+
+            if wants_total_credit:
+                from sqlalchemy import or_
+                from app.db.models import Block, Chunk, Document
+                from app.modules.retriever.retriever import Candidate
+
+                existing_cids = {c.chunk_id for c in cands_g}
+                pinned_rows = (
+                    db.query(Chunk, Block, Document)
+                    .join(Block, Chunk.block_id == Block.id)
+                    .join(Document, Chunk.document_id == Document.id)
+                    .filter(
+                        Chunk.major == version_ref.major,
+                        Chunk.grade == g,
+                        or_(
+                            Chunk.text.contains("课程体系：总计"),
+                            Chunk.text.contains("总学分要求"),
+                        ),
+                    )
+                    .order_by(Chunk.id.asc())
+                    .limit(2)
+                    .all()
+                )
+                for chk, blk, doc in reversed(pinned_rows):
+                    if chk.id in existing_cids:
+                        continue
+                    sj = None
+                    if chk.structured_json:
+                        try:
+                            sj = json.loads(chk.structured_json)
+                        except json.JSONDecodeError:
+                            sj = None
+                    cands_g.insert(
+                        0,
+                        Candidate(
+                            chunk_id=chk.id,
+                            block_id=chk.block_id,
+                            chunk_type=chk.chunk_type,
+                            text=chk.text,
+                            structured_json=sj,
+                            major=chk.major,
+                            grade=chk.grade,
+                            doc_code=chk.doc_code,
+                            doc_title=doc.title,
+                            page_no=chk.page_no,
+                            row_no=chk.row_no,
+                            table_no=chk.table_no,
+                            course_code=chk.course_code,
+                            module_code=chk.module_code,
+                            has_inherited=chk.has_inherited,
+                            is_subtotal=chk.is_subtotal,
+                            path=blk.path,
+                            heading=blk.heading or "",
+                            char_start=None,
+                            char_end=None,
+                            rerank_score=1.0,
+                            source="pinned",
+                        ),
+                    )
+                    existing_cids.add(chk.id)
+                cands_g = cands_g[:6]
+
             all_fin.extend(_ct(c) for c in cands_g)
             ctx = self.context_builder.build(db, cands_g, expand_parent=expand_parent)
             all_ctx_texts.append(ctx.prompt_text[:2500])
@@ -860,19 +977,9 @@ class ChatPipeline:
             if first_token_ms is None:
                 first_token_ms = int((time.perf_counter() - t0) * 1000)
             yield _sse("delta", {"text": header})
-            topic_q = re.sub(
-                r"^(?:请)?(?:对比|比较)[^，,《]*?(?:培养方案|版本|版)[，,、\s]*",
-                "",
-                intent.rewritten,
-            ).strip()
-            topic_q = re.sub(
-                r"(?:有什么变化|有何变化|有哪些变化|变化是什么|有何不同|有什么不同|有什么区别|差异是什么)[？?]?$",
-                "是多少？",
-                topic_q,
-            )
             per_ver_question = (
-                f"在{version_ref.major}{g}版培养方案中，{topic_q or intent.rewritten}"
-                f"（仅回答{g}版培养方案中的具体数值与事实，每句句号前标注 [1] 或 [2]。）"
+                f"在{version_ref.major}{g}版培养方案中，{topic_q}"
+                f"（仅回答{g}版培养方案中的具体数值与事实，严禁提及或评价其他版本；每句句号前标注 [1] 或 [2]。）"
             )
             try:
                 resp = await self.generator.generate_answer(
@@ -884,15 +991,56 @@ class ChatPipeline:
                 ans = resp.content.strip()
             except ProviderError:
                 ans = "生成失败，请查阅对应版本引用卡片。"
-            parts_text.append(ans + "\n\n")
-            yield _sse("delta", {"text": ans + "\n\n"})
-            cards, _ = self.citation_builder.build_citations(cands_g, ans, max_citations=2)
+            ans, cards, cited_pairs_g = self.citation_builder.normalize_and_build_citations(
+                cands_g, ans, max_citations=5
+            )
             for c in cards:
                 c["version_group"] = g
                 all_cards.append(c)
 
+            ver_g = await self.verifier.verify(
+                db,
+                ans,
+                cited_pairs_g,
+                major=version_ref.major,
+                grade=g,
+                normalizer=normalizer,
+            )
+            cmp_uns_num += ver_g.unsupported_numeric
+            cmp_uns_ent += ver_g.unsupported_entity
+            cmp_uns_cls += ver_g.unsupported_clause
+            cmp_weak += ver_g.weak_count
+            cmp_subtotal_misuse = cmp_subtotal_misuse or ver_g.subtotal_misuse
+            for a_item in ver_g.assertions:
+                a_dict = a_item.to_dict()
+                prefix = f"[{g}版] "
+                a_dict["reason"] = f"{prefix}{a_dict['reason']}" if a_dict.get("reason") else f"{g}版依据核验通过"
+                compare_assertions.append(a_dict)
+
+            parts_text.append(ans + "\n\n")
+            yield _sse("delta", {"text": ans + "\n\n"})
+
         full_text = "".join(parts_text).strip()
         latency = int((time.perf_counter() - t0) * 1000)
+        cmp_weak_ratio = (cmp_weak + cmp_uns_cls) / max(1, len(compare_assertions)) if compare_assertions else 0.0
+        cmp_action = (
+            "degrade"
+            if (cmp_uns_num > 0 or cmp_uns_ent > 0 or cmp_weak_ratio > self.settings.weak_ratio_threshold)
+            else "pass"
+        )
+        compare_verify = {
+            "action": cmp_action,
+            "code": None,
+            "banner": "部分对比陈述依据较弱，请核对对应版本引用卡片。" if cmp_action == "degrade" else None,
+            "assertions": compare_assertions,
+            "unsupported_numeric": cmp_uns_num,
+            "unsupported_entity": cmp_uns_ent,
+            "unsupported_clause": cmp_uns_cls,
+            "weak_count": cmp_weak,
+            "weak_ratio": round(cmp_weak_ratio, 4),
+            "subtotal_misuse": cmp_subtotal_misuse,
+            "retrieve_mode": "compare",
+        }
         msg = self.sessions.append_message(
             db,
             session=sess,
@@ -901,10 +1049,11 @@ class ChatPipeline:
             rewritten_query=intent.rewritten,
             intent=intent.intent,
             citations=all_cards,
+            verify=compare_verify,
             status="answered",
             latency_ms=latency,
         )
-        yield _sse("verify", {"action": "pass", "assertions": [], "weak_ratio": 0.0})
+        yield _sse("verify", compare_verify)
         if eval_overrides is not None:
             yield _sse(
                 "eval_trace",

@@ -169,6 +169,58 @@ class VerifyResult:
         }
 
 
+def _extract_table_credit_assertions(answer: str) -> list[AssertionItem]:
+    """Extract numeric credit values from Markdown table '学分' columns when inline units are absent."""
+    lines = [ln.strip() for ln in (answer or "").splitlines()]
+    out: list[AssertionItem] = []
+    seen_vals: set[float] = set()
+    credit_cols: list[int] = []
+    in_table = False
+
+    for i, ln in enumerate(lines):
+        if not (ln.startswith("|") and ln.endswith("|")):
+            in_table = False
+            credit_cols = []
+            continue
+        cells = [c.strip() for c in ln.strip("|").split("|")]
+        if not in_table:
+            # Header row check: followed by separator row |---|
+            if i + 1 < len(lines) and re.match(r"^\|[\s:\-\|]+\|$", lines[i + 1]):
+                credit_cols = [
+                    idx
+                    for idx, h in enumerate(cells)
+                    if "学分" in h and "比例" not in h and "百分比" not in h
+                ]
+                in_table = True
+            continue
+        if re.match(r"^\|[\s:\-\|]+\|$", ln):
+            continue
+        for cidx in credit_cols:
+            if cidx >= len(cells):
+                continue
+            cleaned = re.sub(r"\*\*|==|`|\[\d+\]", "", cells[cidx]).strip()
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)", cleaned) or re.search(r"(\d+(?:\.\d+)?)", cleaned)
+            if not m:
+                continue
+            val = _to_number(m.group(1))
+            if val is None or val in seen_vals:
+                continue
+            seen_vals.add(val)
+            out.append(
+                AssertionItem(
+                    text=f"{val:g}学分",
+                    type="numeric",
+                    field="credit",
+                    value=val,
+                    sentence=ln,
+                    span=(0, len(ln)),
+                )
+            )
+            if len(out) >= 12:
+                return out
+    return out
+
+
 class AssertionVerifier:
     """Extracts and back-checks numeric, entity, and clause assertions (§6.1)."""
 
@@ -463,6 +515,8 @@ class AssertionVerifier:
         # Credit-mode deterministic verification (§6.4.3)
         if expected_credit_numbers is not None:
             num_assertions = self._extract_numeric(answer)
+            if not num_assertions:
+                num_assertions = _extract_table_credit_assertions(answer)
             evidence_pool: dict[int, Candidate] = {}
             for _eid, cand in cited_candidates:
                 evidence_pool[cand.chunk_id] = cand
@@ -505,6 +559,16 @@ class AssertionVerifier:
                 in_credit = a.value is not None and any(
                     abs(a.value - exp) < 0.01 for exp in expected_credit_numbers
                 )
+                matched_cited_eid: int | None = None
+                if a.value is not None:
+                    for eid, cand in cited_candidates:
+                        cvals = _extract_field_values_from_chunk(cand, a.field)
+                        if cand.structured_json:
+                            for _v in cand.structured_json.values():
+                                cvals.extend(_extract_unit_numbers_from_text(str(_v or ""), a.field))
+                        if any(abs(a.value - cv) < 0.01 for cv in cvals):
+                            matched_cited_eid = eid
+                            break
                 in_cited = a.value is not None and any(
                     abs(a.value - cv) < 0.01
                     for cv in cited_field_vals.get(a.field, [])
@@ -514,8 +578,17 @@ class AssertionVerifier:
                     and a.value is not None
                     and _is_credit_sum_or_diff(a.value)
                 )
-                if in_credit or in_cited or in_arith:
+                if in_credit:
                     a.verdict = "supported"
+                    a.evidence_id = matched_cited_eid
+                    a.reason = "与系统成绩归集结果一致"
+                elif in_cited:
+                    a.verdict = "supported"
+                    a.evidence_id = matched_cited_eid
+                    a.reason = "与培养方案引用原文一致"
+                elif in_arith:
+                    a.verdict = "supported"
+                    a.reason = "与系统学分加减核算一致"
                 elif a.field == "credit":
                     a.verdict = "unsupported"
                     a.reason = "credit_number_mismatch"

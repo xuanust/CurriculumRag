@@ -85,6 +85,9 @@ class GpaSummary(BaseModel):
     failed_course_count: int = 0
     retake_passed_count: int = 0
     by_semester: list[dict[str, Any]] = Field(default_factory=list)
+    best_semester: dict[str, Any] | None = None
+    worst_semester: dict[str, Any] | None = None
+    gpa_credits_note: str = ""
     highest_courses: list[dict[str, Any]] = Field(default_factory=list)
     lowest_passed_courses: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -94,12 +97,17 @@ class CreditAnalyzeResponse(BaseModel):
     major: str
     grade: int | None = None
     total_earned: float
+    total_required: float | None = None
+    total_module_gap: float | None = None
+    total_net_diff: float | None = None
+    total_gap_note: str = ""
     modules: list[ModuleCreditItem]
     baseline_missing: list[str] = Field(default_factory=list)
     ambiguous: list[dict[str, Any]] = Field(default_factory=list)
     unmatched: list[dict[str, Any]] = Field(default_factory=list)
     gpa_summary: GpaSummary | None = None
     failed_courses: list[dict[str, Any]] = Field(default_factory=list)
+    retake_makeup_courses: list[dict[str, Any]] = Field(default_factory=list)
     gen_ed_breakdown: list[dict[str, Any]] = Field(default_factory=list)
     reconciliation: ReconciliationReport
     warnings: list[str] = Field(default_factory=list)

@@ -462,8 +462,13 @@ const personalPrompts = [
   },
   {
     tag: '未修必修对照',
-    title: '还需修读的必修与缺口',
+    title: '必修与缺口对照',
     question: '对照培养方案，我还有哪些必修课和学分缺口需要修读？',
+  },
+  {
+    tag: '重修与补考',
+    title: '重修与补考记录',
+    question: '我成绩单里有哪些课是重修或补考过的？分别考了多少分？',
   },
 ]
 
@@ -531,7 +536,9 @@ async function loadSessionMessages(sessionKey: string) {
         verify: m.verify || null,
         rewritten_query: m.rewritten_query,
         intent: m.intent,
-        retrieve_mode: m.citations?.some((c) => c.version_group) ? 'compare' : null,
+        retrieve_mode:
+          m.verify?.retrieve_mode ||
+          (m.citations?.some((c) => c.version_group) ? 'compare' : null),
         latency_ms: m.latency_ms,
         stageText: '',
         isStreaming: false,
@@ -724,6 +731,9 @@ async function sendQuestion() {
         },
         onCitations(data) {
           const m = currentMsg()
+          if (data.content && m.status !== 'refused') {
+            m.content = data.content
+          }
           m.citations = data.citations || []
           scrollToBottom()
         },
@@ -923,6 +933,9 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 .mini-link {
   color: #1d4ed8;
   text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: 8px;
 }
 
 .sessions-header {
@@ -1280,6 +1293,13 @@ function handleCitationClickDelegate(ev: MouseEvent) {
   border: 1px solid #dbeafe;
   border-radius: 8px;
   padding: 12px;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.compare-col .answer-html {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .compare-col-head {
