@@ -11,6 +11,7 @@
     title="原文证据定位抽屉"
     size="min(100%, 720px)"
     direction="rtl"
+    destroy-on-close
     @close="emit('update:visible', false)"
   >
     <div v-if="loading" class="drawer-loading">
@@ -110,7 +111,7 @@
               在新窗口打开 PDF
             </a>
           </div>
-          <iframe :key="pdfUrl" :src="pdfUrl" class="pdf-frame" title="原培养方案 PDF 预览" />
+          <iframe v-if="visible && activeTab === 'pdf'" :key="pdfUrl" :src="pdfUrl" class="pdf-frame" title="原培养方案 PDF 预览" />
         </el-tab-pane>
       </el-tabs>
     </div>
@@ -328,6 +329,7 @@ const highlightedProseHtml = computed(() => {
 
 .prose-content :deep(.hl-mark) {
   background: #fef08a;
+  color: #854d0e;
   padding: 1px 2px;
   border-radius: 3px;
 }

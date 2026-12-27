@@ -9,6 +9,7 @@
     :model-value="modelValue"
     title="个人中心"
     width="480px"
+    append-to-body
     :close-on-click-modal="false"
     @update:model-value="(v: boolean) => emit('update:modelValue', v)"
   >

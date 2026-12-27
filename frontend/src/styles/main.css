@@ -73,11 +73,29 @@ a { color: var(--primary); text-underline-offset: 4px; }
   gap: 8px;
 }
 .el-dialog, .el-message-box, .el-popper { max-width: calc(100vw - 24px); }
-.el-dialog { --el-dialog-border-radius: 10px; }
+.el-dialog {
+  --el-dialog-border-radius: 10px;
+  --el-dialog-bg-color: var(--card);
+  background-color: var(--card);
+  border: 1px solid var(--border);
+}
 .el-button--primary:not(.is-plain, .is-link, .is-text) {
   --el-button-text-color: var(--primary-foreground);
   --el-button-hover-text-color: var(--primary-foreground);
   --el-button-active-text-color: var(--primary-foreground);
+}
+.el-button--primary.is-plain {
+  --el-button-hover-text-color: var(--primary-foreground);
+  --el-button-active-text-color: var(--primary-foreground);
+}
+.el-tag--dark:not(.el-tag--success, .el-tag--warning, .el-tag--danger, .el-tag--info) {
+  --el-tag-text-color: var(--primary-foreground);
+}
+.el-checkbox {
+  --el-checkbox-checked-icon-color: var(--primary-foreground);
+}
+.el-switch.is-checked .el-switch__core .el-switch__action {
+  background-color: var(--primary-foreground);
 }
 .el-radio-button.is-active { --el-radio-button-checked-text-color: var(--primary-foreground); }
 .el-button, .el-radio-button__inner, .el-input__wrapper {

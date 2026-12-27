@@ -358,7 +358,8 @@ class IndexManager:
                 try:
                     pkl_file.parent.mkdir(parents=True, exist_ok=True)
                     # 清理同分区旧指纹对应的过期 BM25 pickle 缓存，防止磁盘膨胀
-                    prefix = f"bm25_{hashlib.md5(major.encode('utf-8')).hexdigest()[:6]}_{grade}_{int(include_unanswerable)}_"
+                    g_tag = str(grade) if grade is not None else "ALL"
+                    prefix = f"bm25_{hashlib.md5(major.encode('utf-8')).hexdigest()[:6]}_{g_tag}_{int(include_unanswerable)}_"
                     for old in pkl_file.parent.glob(f"{prefix}*.pkl"):
                         if old != pkl_file:
                             old.unlink(missing_ok=True)

@@ -332,7 +332,11 @@ async function submitImport() {
       method: 'POST',
       body: fd,
     })
-    ElMessage.success(`导入完成：新增 ${res.inserted ?? 0} 条，更新 ${res.updated ?? 0} 条`)
+    if (typeof res.imported === 'number') {
+      ElMessage.success(`导入完成：共导入 ${res.imported} 条基线`)
+    } else {
+      ElMessage.success(`导入完成：新增 ${res.inserted ?? 0} 条，更新 ${res.updated ?? 0} 条`)
+    }
     importVisible.value = false
     importFile.value = null
     await loadBaselines()

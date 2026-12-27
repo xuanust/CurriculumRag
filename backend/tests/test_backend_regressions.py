@@ -190,3 +190,109 @@ def test_frozen_evidence_ids_are_not_database_keys(db_session):
     assert span["chunk_id"] == chunk.id
     span["page_no"] = -1
     assert resolve_evidence(db_session, [case])
+
+
+def test_compare_total_refusal_emits_refusal_event(client, db_session, user_headers):
+    import json
+
+    seed_minimal_plans(db_session)
+    pipeline = get_registry().pipeline
+    llm = FakeLLMProvider("数据结构为4.0学分[1]。")
+    pipeline.query_understanding.llm = pipeline.generator.llm = pipeline.verifier.llm = llm
+    pipeline.retriever.embed_provider = FakeEmbedProvider()
+    pipeline.reranker.provider = FakeRerankProvider(score=0.9)
+
+    session = client.post("/api/chat/sessions", headers=user_headers, json={}).json()
+    key = session["session_key"]
+    response = client.post(
+        "/api/chat/query",
+        headers=user_headers,
+        json={"session_key": key, "question": "对比2018版和2019版软件工程的数据结构学分"},
+    )
+    assert response.status_code == 200
+
+    events = []
+    for block in response.text.strip().split("\n\n"):
+        ev_name = ""
+        ev_data = {}
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                ev_name = line[6:].strip()
+            elif line.startswith("data:"):
+                ev_data = json.loads(line[5:].strip())
+        if ev_name:
+            events.append((ev_name, ev_data))
+
+    refusals = [data for name, data in events if name == "refusal"]
+    assert len(refusals) == 1, events
+    assert refusals[0]["code"]
+    assert refusals[0]["message"]
+
+    messages = client.get(f"/api/chat/sessions/{key}", headers=user_headers).json()["messages"]
+    answer = messages[-1]
+    assert answer["status"] == "refused", answer
+    assert answer["refusal_code"]
+
+
+def test_index_status_reports_bm25_cached(client, db_session, super_admin_headers):
+    seed_minimal_plans(db_session)
+    get_registry().index_manager.get_partition(db_session, "软件工程", 2024)
+    res = client.get("/api/admin/index/status", headers=super_admin_headers)
+    assert res.status_code == 200, res.text
+    partitions = res.json()["partitions"]
+    target = next(p for p in partitions if p["major"] == "软件工程" and p["grade"] == 2024)
+    assert target["bm25_cached"] is True
+
+
+def test_manual_override_matches_integer_credit_key(client, db_session, user_headers):
+    res = client.post(
+        "/api/credit/analyze",
+        headers=user_headers,
+        json={
+            "rows": [
+                {
+                    "course_code": "",
+                    "course_name": "校际交流拓展专题课",
+                    "credit": 2.0,
+                    "score_raw": "91",
+                    "score_num": 91,
+                }
+            ],
+            "manual_overrides": {"校际交流拓展专题课|2": "通识教育课"},
+        },
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["unmatched"] == []
+    assert data["total_earned"] == 2.0
+    gen_ed = next(m for m in data["modules"] if m["module_code"] == "通识教育课")
+    assert gen_ed["earned_credit"] == 2.0
+
+
+def test_gpa_is_none_not_zero_when_grade_points_missing(client, db_session, user_headers):
+    res = client.post(
+        "/api/credit/analyze",
+        headers=user_headers,
+        json={
+            "rows": [
+                {
+                    "course_code": "800ZP001",
+                    "course_name": "程序设计基础",
+                    "credit": 4.0,
+                    "score_raw": "88",
+                    "score_num": 88,
+                },
+                {
+                    "course_code": "800ZP026",
+                    "course_name": "操作系统",
+                    "credit": 3.5,
+                    "score_raw": "48",
+                    "score_num": 48,
+                },
+            ]
+        },
+    )
+    assert res.status_code == 200, res.text
+    gpa = res.json()["gpa_summary"]
+    assert gpa["weighted_gpa"] is None
+    assert gpa["weighted_avg_score"] is not None

@@ -1,5 +1,5 @@
 <template>
-  <el-popover placement="bottom-end" trigger="click" :width="248">
+  <el-popover v-model:visible="open" placement="bottom-end" trigger="click" :width="248">
     <template #reference>
       <button class="appearance" type="button" aria-label="外观设置" title="外观设置">
         <el-icon :size="18"><Setting /></el-icon>
@@ -15,11 +15,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { Setting } from '@element-plus/icons-vue'
 import { dark, feel } from '@/utils/appearance'
 
+const open = ref(false)
 const line = ref<HTMLElement>()
+
+function onKeydown(ev: KeyboardEvent) {
+  if (ev.key === 'Escape') open.value = false
+}
+
+watch(open, (isOpen) => {
+  if (isOpen) window.addEventListener('keydown', onKeydown)
+  else window.removeEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+
 function toggle() {
   const rect = line.value?.getBoundingClientRect()
   if (rect) document.documentElement.style.setProperty('--origin', rect.right - 20 + 'px ' + (rect.top + rect.height / 2) + 'px')

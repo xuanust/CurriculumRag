@@ -10,9 +10,16 @@ import { useSpring } from '@/utils/useSpring'
 const route = useRoute()
 const rail = ref<HTMLElement>()
 let visible = false
+let pendingFrame = 0
 const slide = useSpring(0, x => rail.value?.style.setProperty('--x', x + 'px'))
 const stretch = useSpring(0, width => rail.value?.style.setProperty('--width', String(width)))
-const resize = new ResizeObserver(() => align())
+const resize = new ResizeObserver(() => {
+  if (pendingFrame) cancelAnimationFrame(pendingFrame)
+  pendingFrame = requestAnimationFrame(() => {
+    pendingFrame = 0
+    align()
+  })
+})
 
 function align() {
   const line = rail.value
@@ -38,7 +45,10 @@ onMounted(() => {
   resize.observe(nav)
   nav.querySelectorAll('a').forEach(link => resize.observe(link))
 })
-onBeforeUnmount(() => resize.disconnect())
+onBeforeUnmount(() => {
+  if (pendingFrame) cancelAnimationFrame(pendingFrame)
+  resize.disconnect()
+})
 </script>
 
 <style scoped>

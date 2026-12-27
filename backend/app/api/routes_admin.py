@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -522,8 +523,9 @@ def get_index_status(
 
     bm25_files = list(data_dir.glob("bm25_*.pkl")) if data_dir.exists() else []
     for (m, g), entry in part_map.items():
-        prefix_true = f"bm25_{m}_{g}_1_"
-        prefix_false = f"bm25_{m}_{g}_0_"
+        major_h = hashlib.md5(m.encode("utf-8")).hexdigest()[:6]
+        prefix_true = f"bm25_{major_h}_{g}_1_"
+        prefix_false = f"bm25_{major_h}_{g}_0_"
         entry["bm25_cached"] = any(
             f.name.startswith(prefix_true) or f.name.startswith(prefix_false)
             for f in bm25_files

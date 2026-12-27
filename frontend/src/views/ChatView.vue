@@ -409,7 +409,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Loading, Plus } from '@element-plus/icons-vue'
 import EvidenceDrawer from '@/components/EvidenceDrawer.vue'
-import { apiFetch } from '@/api/http'
+import { ApiError, apiFetch } from '@/api/http'
 import { streamChatQuery } from '@/api/sse'
 import { renderMarkdownHtml } from '@/utils/markdown'
 import { useAdminStore } from '@/stores/admin'
@@ -567,7 +567,13 @@ async function loadSessionMessages(sessionKey: string) {
         showDebug: false,
       }))
     scrollToBottom()
-  } catch {
+  } catch (err: unknown) {
+    if (err instanceof ApiError && err.status === 404) {
+      studentStore.sessions = studentStore.sessions.filter((s) => s.sessionKey !== sessionKey)
+      if (studentStore.activeSessionKey === sessionKey) {
+        studentStore.activeSessionKey = studentStore.sessions[0]?.sessionKey || null
+      }
+    }
     messages.value = []
   }
 }
@@ -1212,6 +1218,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
 
 .answer-html :deep(.md-table) {
   width: 100%;
+  min-width: max-content;
   border-collapse: collapse;
   font-size: 13px;
   line-height: 1.55;
@@ -1233,6 +1240,7 @@ function handleCitationClickDelegate(ev: MouseEvent) {
   border-right: 1px solid var(--muted);
   color: var(--foreground);
   vertical-align: top;
+  word-break: keep-all;
 }
 
 .answer-html :deep(.md-table th:last-child),

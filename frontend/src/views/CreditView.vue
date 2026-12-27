@@ -144,7 +144,7 @@
                 <el-table-column prop="semester" label="学期" width="140" />
                 <el-table-column prop="course_nature" label="教务课程性质" min-width="140" />
                 <el-table-column prop="course_attr" label="属性" width="80" />
-                <el-table-column label="操作" width="70" fixed="right">
+                <el-table-column label="操作" width="70">
                   <template #default="{ $index }">
                     <el-button link type="danger" size="small" @click="removeRow($index)">
                       删除
@@ -216,7 +216,7 @@
         <el-col :xs="24" :md="6">
           <el-card shadow="never" class="metric-card">
             <div class="metric-label">加权平均绩点（GPA，已剔除 P 课程）</div>
-            <div class="metric-val" style="color: #0f766e">
+            <div class="metric-val" style="color: var(--status-online-fg)">
               {{ summary.gpa_summary?.weighted_gpa ?? '—' }}
             </div>
             <div class="metric-sub">
@@ -432,7 +432,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="选课池课程对照" width="160" fixed="right">
+          <el-table-column label="选课池课程对照" width="160">
             <template #default="{ row }">
               <el-button size="small" link type="primary" @click="openGapModal(row.module_code)">
                 查看未修课程清单
@@ -468,7 +468,9 @@
           <el-table-column prop="course_code" label="课程编号" width="110" />
           <el-table-column prop="course_name" label="课程名称" min-width="160" />
           <el-table-column prop="credit" label="学分" width="75" />
-          <el-table-column prop="open_semester" label="开课学期" width="90" />
+          <el-table-column prop="open_semester" label="开课学期" width="90">
+            <template #default="{ row }">{{ row.open_semester || '—' }}</template>
+          </el-table-column>
           <el-table-column prop="note" label="说明" min-width="150" />
         </el-table>
         <div class="gap-disclaimer">{{ gapData.disclaimer }}</div>
@@ -675,7 +677,7 @@ async function analyzeCurrentRows() {
       body: {
         student_hash: studentStore.studentHash,
         major: studentStore.major,
-        enrollment_ym: studentStore.enrollmentYm,
+        enrollment_ym: studentStore.enrollmentYm || null,
         grade: studentStore.resolvedGrade,
         rows: studentStore.transcriptRows,
         manual_overrides: studentStore.manualOverrides,
@@ -729,6 +731,9 @@ async function handleFileSelect(uploadFile: UploadFile) {
       body: fd,
     })
     studentStore.creditSummary = res
+    await studentStore.loadServerCredit()
+    lastPasteInfo.value = null
+    incompleteWarnings.value = []
     ElMessage.success(`文件 ${raw.name} 上传并归集成功`)
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : '文件解析与归集失败')
@@ -748,6 +753,7 @@ async function loadDemoTranscript() {
       credit: 3.0,
       score_raw: '84',
       score_num: 84,
+      grade_point: 3.3,
       course_attr: '必修',
       course_nature: '公共基础课程/思政类',
     },
@@ -759,6 +765,7 @@ async function loadDemoTranscript() {
       credit: 5.0,
       score_raw: '78',
       score_num: 78,
+      grade_point: 2.7,
       course_attr: '必修',
       course_nature: '公共基础课程/数学类',
     },
@@ -770,6 +777,7 @@ async function loadDemoTranscript() {
       credit: 4.0,
       score_raw: '88',
       score_num: 88,
+      grade_point: 3.7,
       course_attr: '必修',
       course_nature: '专业基础课',
     },
@@ -781,6 +789,7 @@ async function loadDemoTranscript() {
       credit: 4.0,
       score_raw: '62',
       score_num: 62,
+      grade_point: 1.7,
       exam_nature: '正常考试',
       course_attr: '必修',
       course_nature: '专业核心课',
@@ -793,6 +802,7 @@ async function loadDemoTranscript() {
       credit: 4.0,
       score_raw: '85',
       score_num: 85,
+      grade_point: 3.7,
       exam_nature: '重修',
       course_attr: '必修',
       course_nature: '专业核心课',
@@ -805,6 +815,7 @@ async function loadDemoTranscript() {
       credit: 3.5,
       score_raw: '48',
       score_num: 48,
+      grade_point: 0.0,
       course_attr: '必修',
       course_nature: '专业核心课',
     },
@@ -816,6 +827,7 @@ async function loadDemoTranscript() {
       credit: 2.0,
       score_raw: '91',
       score_num: 91,
+      grade_point: 4.0,
       course_attr: '选修',
       course_nature: '',
     },
@@ -923,7 +935,17 @@ async function openGapModal(moduleCode: string) {
 
 .paste-stats {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
+}
+
+.paste-stats :deep(.el-tag) {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  line-height: 1.4;
+  padding: 3px 8px;
 }
 
 .paste-btns {

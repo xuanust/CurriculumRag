@@ -1085,11 +1085,16 @@ class ChatPipeline:
                 all_cards.append(c)
 
         actions = {check["action"] for check in checks}
-        action = "pass" if actions == {"pass"} else "refuse" if actions == {"refuse"} else "degrade"
+        action = "refuse" if not actions or actions == {"refuse"} else "pass" if actions == {"pass"} else "degrade"
         status = {"pass": "answered", "degrade": "degraded", "refuse": "refused"}[action]
+        refusal_code = (
+            next((check.get("code") for check in checks if check.get("code")), "R_LOW_EVIDENCE")
+            if action == "refuse"
+            else None
+        )
         verify_payload = {
             "action": action,
-            "code": None,
+            "code": refusal_code,
             "banner": "部分对比陈述依据较弱，请核对对应版本引用卡片。" if action == "degrade" else None,
             "versions": checks,
             "assertions": [
@@ -1117,6 +1122,7 @@ class ChatPipeline:
             citations=all_cards,
             verify=verify_payload,
             status=status,
+            refusal_code=refusal_code,
             latency_ms=latency,
         )
         yield _sse("verify", verify_payload)
@@ -1132,6 +1138,16 @@ class ChatPipeline:
                 },
             )
         yield _sse("citations", {"citations": all_cards})
+        if action == "refuse":
+            yield _sse(
+                "refusal",
+                {
+                    "code": refusal_code,
+                    "message": full_text or "各对比版本均未检索到足够依据，系统已拒答。",
+                    "suggestion": "请核对课程名称或切换培养方案版本。",
+                    "searched_scope": f"{version_ref.major}{' / '.join(f'{g}版' for g in version_ref.compare_grades)}培养方案",
+                },
+            )
         yield _sse(
             "done",
             {
