@@ -32,9 +32,8 @@ WORKDIR /app
 
 # 先单独复制并安装依赖，利用构建缓存避免改业务代码时重装
 COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --no-cache-dir \
+RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
     -i "${PIP_INDEX_URL}" \
-    --extra-index-url https://pypi.org/simple \
     -r /app/backend/requirements.txt
 
 # 复制后端代码、解析规则、官方基线、培养方案 PDF 原件与前端 dist
