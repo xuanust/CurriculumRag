@@ -20,6 +20,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy.orm import Session as DBSession
@@ -152,7 +153,7 @@ class ChatPipeline:
         fixed_store = ov.get("fixed_index_store") if chunking_strategy == "fixed_length" else None
         version_filter_enabled = bool(ov.get("version_filter_enabled", True))
         verifier_enabled = bool(ov.get("verifier_enabled", True))
-        rewrite_enabled = bool(ov.get("rewrite_enabled", True))
+        rewrite_enabled = bool(ov.get("rewrite_enabled", True)) and not req.options.include_evidence_only
         # 定长切片基线实验禁用父块扩展并放宽纯文本实体匹配，以公平对比行级结构化切片效果
         expand_parent = chunking_strategy != "fixed_length"
         allow_text_entity_match = chunking_strategy == "fixed_length"
@@ -579,7 +580,8 @@ class ChatPipeline:
 
         # Evidence-only option or LLM streaming generation
         if req.options.include_evidence_only:
-            cards, _ = self.citation_builder.build_citations(final_candidates, "[1]")
+            refs = "".join(f"[{i}]" for i in range(1, len(final_candidates) + 1))
+            cards, _ = self.citation_builder.build_citations(final_candidates, refs)
             latency = int((time.perf_counter() - t0) * 1000)
             msg = self.sessions.append_message(
                 db,
@@ -873,7 +875,7 @@ class ChatPipeline:
 
         all_cards: list[dict[str, Any]] = []
         parts_text: list[str] = []
-        compare_assertions: list[dict[str, Any]] = []
+        checks: list[dict[str, Any]] = []
         cmp_uns_num = 0
         cmp_uns_ent = 0
         cmp_uns_cls = 0
@@ -894,6 +896,7 @@ class ChatPipeline:
 
         for g in version_ref.compare_grades:
             if g not in available:
+                checks.append({"grade": g, "action": "refuse", "code": "R_VERSION_MISSING"})
                 part = f"【{g}版】该版本培养方案尚未入库。\n"
                 parts_text.append(part)
                 if first_token_ms is None:
@@ -905,17 +908,26 @@ class ChatPipeline:
                 search_q, g, major=version_ref.major
             )
             codes_g = [e.course_code for e in ents_g if e.course_code]
-            ret = await self.retriever.retrieve(
-                db,
-                search_q,
-                major=version_ref.major,
-                grade=g,
-                include_unanswerable=True,
-                retrieval_mode=retrieval_mode,
-                top_k=req.options.top_k,
-                entity_codes=codes_g,
-                index_manager_override=fixed_store,
-            )
+            try:
+                ret = await self.retriever.retrieve(
+                    db,
+                    search_q,
+                    major=version_ref.major,
+                    grade=g,
+                    include_unanswerable=True,
+                    retrieval_mode=retrieval_mode,
+                    top_k=req.options.top_k,
+                    entity_codes=codes_g,
+                    index_manager_override=fixed_store,
+                )
+            except RetrieveUnavailableError:
+                checks.append({"grade": g, "action": "refuse", "code": R_RETRIEVE_UNAVAILABLE})
+                part = f"【{g}版】检索服务暂不可用，请稍后重试。\n"
+                parts_text.append(part)
+                if first_token_ms is None:
+                    first_token_ms = int((time.perf_counter() - t0) * 1000)
+                yield _sse("delta", {"text": part})
+                continue
             all_pre.extend(_ct(c) for c in ret.candidates)
             if use_rerank:
                 rr = await self.reranker.rerank(
@@ -991,6 +1003,20 @@ class ChatPipeline:
                 cands_g = cands_g[:6]
 
             all_fin.extend(_ct(c) for c in cands_g)
+            scoped_version = replace(version_ref, grade=g, is_compare=False)
+            gate = self.gatekeeper.gate1b(
+                cands_g, replace(intent, grade=g, entities=ents_g), scoped_version,
+                used_rerank=use_rerank and rr.used_rerank,
+                allow_text_entity_match=not expand_parent,
+            )
+            if not gate.allowed:
+                checks.append({"grade": g, "action": "refuse", "code": gate.refusal_code})
+                part = f"【{g}版培养方案】\n{gate.message}\n\n"
+                parts_text.append(part)
+                if first_token_ms is None:
+                    first_token_ms = int((time.perf_counter() - t0) * 1000)
+                yield _sse("delta", {"text": part})
+                continue
             ctx = self.context_builder.build(db, cands_g, expand_parent=expand_parent)
             all_ctx_texts.append(ctx.prompt_text[:2500])
             header = f"【{g}版培养方案】\n"
@@ -998,6 +1024,15 @@ class ChatPipeline:
             if first_token_ms is None:
                 first_token_ms = int((time.perf_counter() - t0) * 1000)
             yield _sse("delta", {"text": header})
+            if req.options.include_evidence_only:
+                refs = "".join(f"[{i}]" for i in range(1, len(cands_g) + 1))
+                cards, _ = self.citation_builder.build_citations(cands_g, refs)
+                all_cards.extend({**card, "version_group": g} for card in cards)
+                checks.append({"grade": g, "action": "pass", "evidence_only": True})
+                part = "已返回该版本原文片段。\n\n"
+                parts_text.append(part)
+                yield _sse("delta", {"text": part})
+                continue
             per_ver_question = (
                 f"在{version_ref.major}{g}版培养方案中，{topic_q}"
                 f"（仅回答{g}版培养方案中的具体数值与事实，严禁提及或评价其他版本；每句句号前标注 [1] 或 [2]。）"
@@ -1011,57 +1046,67 @@ class ChatPipeline:
                 )
                 ans = resp.content.strip()
             except ProviderError:
+                ans = ""
+            if not ans:
                 ans = "生成失败，请查阅对应版本引用卡片。"
-            ans, cards, cited_pairs_g = self.citation_builder.normalize_and_build_citations(
-                cands_g, ans, max_citations=5
-            )
+                cards = []
+                checks.append({"grade": g, "action": "refuse", "code": R_GENERATE_FAILED})
+            else:
+                ans, cards, pairs = self.citation_builder.normalize_and_build_citations(
+                    cands_g, ans, max_citations=5
+                )
+                if ov.get("verifier_enabled", True):
+                    result = await self.verifier.verify(
+                        db,
+                        ans,
+                        pairs,
+                        major=version_ref.major,
+                        grade=g,
+                        normalizer=normalizer,
+                        context_candidates=cands_g,
+                    )
+                    cmp_uns_num += result.unsupported_numeric
+                    cmp_uns_ent += result.unsupported_entity
+                    cmp_uns_cls += result.unsupported_clause
+                    cmp_weak += result.weak_count
+                    cmp_subtotal_misuse = cmp_subtotal_misuse or result.subtotal_misuse
+                    checks.append({"grade": g, **result.to_dict()})
+                    verdict = self.gatekeeper.gate2(result, cards, scoped_version)
+                    if not verdict.allowed:
+                        ans = verdict.message or "证据不足，请核对原文。"
+                    elif verdict.action == "degrade":
+                        ans = f"{verdict.message}\n{ans}"
+                else:
+                    checks.append({"grade": g, "action": "pass"})
+            parts_text.append(ans + "\n\n")
+            yield _sse("delta", {"text": ans + "\n\n"})
             for c in cards:
                 c["version_group"] = g
                 all_cards.append(c)
 
-            ver_g = await self.verifier.verify(
-                db,
-                ans,
-                cited_pairs_g,
-                major=version_ref.major,
-                grade=g,
-                normalizer=normalizer,
-            )
-            cmp_uns_num += ver_g.unsupported_numeric
-            cmp_uns_ent += ver_g.unsupported_entity
-            cmp_uns_cls += ver_g.unsupported_clause
-            cmp_weak += ver_g.weak_count
-            cmp_subtotal_misuse = cmp_subtotal_misuse or ver_g.subtotal_misuse
-            for a_item in ver_g.assertions:
-                a_dict = a_item.to_dict()
-                prefix = f"[{g}版] "
-                a_dict["reason"] = f"{prefix}{a_dict['reason']}" if a_dict.get("reason") else f"{g}版依据核验通过"
-                compare_assertions.append(a_dict)
-
-            parts_text.append(ans + "\n\n")
-            yield _sse("delta", {"text": ans + "\n\n"})
-
-        full_text = "".join(parts_text).strip()
-        latency = int((time.perf_counter() - t0) * 1000)
-        cmp_weak_ratio = (cmp_weak + cmp_uns_cls) / max(1, len(compare_assertions)) if compare_assertions else 0.0
-        cmp_action = (
-            "degrade"
-            if (cmp_uns_num > 0 or cmp_uns_ent > 0 or cmp_weak_ratio > self.settings.weak_ratio_threshold)
-            else "pass"
-        )
-        compare_verify = {
-            "action": cmp_action,
+        actions = {check["action"] for check in checks}
+        action = "pass" if actions == {"pass"} else "refuse" if actions == {"refuse"} else "degrade"
+        status = {"pass": "answered", "degrade": "degraded", "refuse": "refused"}[action]
+        verify_payload = {
+            "action": action,
             "code": None,
-            "banner": "部分对比陈述依据较弱，请核对对应版本引用卡片。" if cmp_action == "degrade" else None,
-            "assertions": compare_assertions,
+            "banner": "部分对比陈述依据较弱，请核对对应版本引用卡片。" if action == "degrade" else None,
+            "versions": checks,
+            "assertions": [
+                {**item, "grade": check["grade"]}
+                for check in checks
+                for item in check.get("assertions", [])
+            ],
             "unsupported_numeric": cmp_uns_num,
             "unsupported_entity": cmp_uns_ent,
             "unsupported_clause": cmp_uns_cls,
             "weak_count": cmp_weak,
-            "weak_ratio": round(cmp_weak_ratio, 4),
+            "weak_ratio": round(max((check.get("weak_ratio", 0.0) for check in checks), default=0.0), 4),
             "subtotal_misuse": cmp_subtotal_misuse,
             "retrieve_mode": "compare",
         }
+        full_text = "".join(parts_text).strip()
+        latency = int((time.perf_counter() - t0) * 1000)
         msg = self.sessions.append_message(
             db,
             session=sess,
@@ -1070,11 +1115,11 @@ class ChatPipeline:
             rewritten_query=intent.rewritten,
             intent=intent.intent,
             citations=all_cards,
-            verify=compare_verify,
-            status="answered",
+            verify=verify_payload,
+            status=status,
             latency_ms=latency,
         )
-        yield _sse("verify", compare_verify)
+        yield _sse("verify", verify_payload)
         if eval_overrides is not None:
             yield _sse(
                 "eval_trace",
@@ -1091,7 +1136,7 @@ class ChatPipeline:
             "done",
             {
                 "message_id": msg.id,
-                "status": "answered",
+                "status": status,
                 "latency_ms": latency,
                 "first_token_ms": first_token_ms,
             },

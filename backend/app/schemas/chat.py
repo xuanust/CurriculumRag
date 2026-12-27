@@ -63,7 +63,7 @@ class CreateSessionResponse(BaseModel):
 
 class ChatQueryOptions(BaseModel):
     """单轮问答可选运行参数（召回量、仅返回证据、调试输出及个人学分上下文开关）。"""
-    top_k: int = 30
+    top_k: int = Field(default=30, ge=1, le=100)
     include_evidence_only: bool = False
     debug: bool = False
     student_hash: str | None = None
@@ -72,7 +72,7 @@ class ChatQueryOptions(BaseModel):
 class ChatQueryRequest(BaseModel):
     """流式问答请求体（问题长度限制 1–2000 字符）。"""
     session_key: str | None = None
-    question: str = Field(..., min_length=1, max_length=2000)
+    question: str = Field(..., min_length=1, max_length=2000, pattern=r"\S")
     major: str | None = None
     enrollment_ym: str | None = None
     grade: int | None = None

@@ -45,6 +45,7 @@ from app.core.config import get_settings, now_iso
 from app.core.pipeline import ChatPipeline
 from app.db.models import EvalRun
 from app.db.session import get_session_factory
+from app.modules.eval.evidence import resolve_evidence
 from app.modules.credit.aggregator import CreditAggregator
 from app.modules.normalizer.normalizer import CourseNormalizer
 from app.modules.retriever.index import FixedLengthIndexStore, compute_corpus_hash, get_index_manager
@@ -80,12 +81,18 @@ MAIN_CONFIGS: dict[str, dict[str, Any]] = {
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    """逐行读取 UTF-8 JSONL 文件并忽略空行。"""
-    return [
+    """逐行读取 UTF-8 JSONL 文件（若位于测试集目录则同步校验并回填冻结证据主键）。"""
+    rows = [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    if path.parent == TESTSET_DIR:
+        with get_session_factory()() as db:
+            errors = resolve_evidence(db, rows)
+            if errors:
+                raise ValueError("\n".join(errors))
+    return rows
 
 
 def _parse_sse_stream(events_raw: list[str]) -> tuple[str, dict[str, Any]]:

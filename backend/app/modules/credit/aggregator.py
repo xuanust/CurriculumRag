@@ -255,6 +255,7 @@ class CreditAggregator:
         source: str = "paste",
         manual_overrides: dict[str, str] | None = None,
         user_id: int | None = None,
+        commit: bool = True,
     ) -> list[StudentTranscript]:
         """按 4 级归集规则持久化学生成绩记录（覆盖同 `student_hash`+`major` 旧数据）。"""
         db.query(StudentTranscript).filter(
@@ -461,7 +462,10 @@ class CreditAggregator:
             db.add(rec)
             inserted.append(rec)
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return inserted
 
     def summarize(
@@ -472,6 +476,7 @@ class CreditAggregator:
         grade: int | None,
         major: str | None = None,
         manual_overrides: dict[str, str] | None = None,
+        commit: bool = True,
     ) -> CreditAnalyzeResponse:
         """汇总分模块学分、GPA/学期统计、重修补考记录并执行 §6.4.1 守恒对账硬校验。"""
         target_major = major or self.settings.default_major
@@ -499,7 +504,8 @@ class CreditAggregator:
                     rec.module_code = chosen
                     rec.match_method = "manual"
                     rec.match_status = "manual"
-            db.commit()
+            if commit:
+                db.commit()
 
         raw_total_credit = round(sum(r.credit for r in records), 2)
 
@@ -791,6 +797,7 @@ class CreditAggregator:
         )
 
         if not passed:
+            db.rollback()
             db.add(
                 AuditLog(
                     ts=now_iso(),
