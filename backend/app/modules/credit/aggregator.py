@@ -230,6 +230,26 @@ def _map_by_prefix(
     return None
 
 
+def _lookup_manual_override(
+    overrides: dict[str, str],
+    ccode: str | None,
+    cname: str,
+    credit: float,
+) -> str | None:
+    """按课程编码、课程名|学分（兼容 2 与 2.0）及课程名查找手动归属模块。"""
+    if not overrides:
+        return None
+    candidates: list[str] = []
+    if ccode:
+        candidates.append(ccode.upper())
+    candidates.extend([f"{cname}|{credit}", f"{cname}|{credit:g}", cname])
+    for key in candidates:
+        val = overrides.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
 def _score_rank_tuple(rec: StudentTranscript, idx: int) -> tuple[int, float, str, int]:
     """重修去重（`max_score` 策略）排序键：已通过优先 → 分数最高 → 学期较新 → 行号靠后。"""
     passed_flag = 1 if rec.is_passed else 0
@@ -255,6 +275,7 @@ class CreditAggregator:
         source: str = "paste",
         manual_overrides: dict[str, str] | None = None,
         user_id: int | None = None,
+        commit: bool = True,
     ) -> list[StudentTranscript]:
         """按 4 级归集规则持久化学生成绩记录（覆盖同 `student_hash`+`major` 旧数据）。"""
         db.query(StudentTranscript).filter(
@@ -291,8 +312,6 @@ class CreditAggregator:
         for r in rows:
             ccode = (r.course_code or "").strip().upper() or None
             cname = r.course_name.strip()
-            override_key_name = f"{cname}|{r.credit}"
-            override_key_code = ccode or ""
 
             is_passed = 1 if _is_row_passed(r) else 0
             score_num = r.score_num
@@ -307,19 +326,10 @@ class CreditAggregator:
             norm_code = ccode
             norm_name = cname
 
-            # 优先级 0：手动覆写（按课程编码、课程名|学分、课程名依次匹配）
-            if override_key_code and override_key_code in overrides:
-                module_code = overrides[override_key_code]
-                match_method = "manual"
-                match_score = 1.0
-                match_status = "manual"
-            elif override_key_name in overrides:
-                module_code = overrides[override_key_name]
-                match_method = "manual"
-                match_score = 1.0
-                match_status = "manual"
-            elif cname in overrides:
-                module_code = overrides[cname]
+            # 优先级 0：手动覆写（按课程编码、课程名|学分、课程名依次匹配，兼容 2 / 2.0）
+            override_mod = _lookup_manual_override(overrides, ccode, cname, r.credit)
+            if override_mod:
+                module_code = override_mod
                 match_method = "manual"
                 match_score = 1.0
                 match_status = "manual"
@@ -461,7 +471,10 @@ class CreditAggregator:
             db.add(rec)
             inserted.append(rec)
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return inserted
 
     def summarize(
@@ -472,6 +485,7 @@ class CreditAggregator:
         grade: int | None,
         major: str | None = None,
         manual_overrides: dict[str, str] | None = None,
+        commit: bool = True,
     ) -> CreditAnalyzeResponse:
         """汇总分模块学分、GPA/学期统计、重修补考记录并执行 §6.4.1 守恒对账硬校验。"""
         target_major = major or self.settings.default_major
@@ -485,21 +499,18 @@ class CreditAggregator:
             .all()
         )
 
-        # 若请求携带手动模块覆写，即时更新已落库记录的归集结果
+        # 若请求携带手动模块覆写，即时更新已落库记录的归集结果（兼容 2 / 2.0）
         if manual_overrides:
             for rec in records:
-                k_name = f"{rec.course_name_raw}|{rec.credit}"
-                k_code = (rec.course_code_raw or "").upper()
-                chosen = (
-                    manual_overrides.get(k_code)
-                    or manual_overrides.get(k_name)
-                    or manual_overrides.get(rec.course_name_raw)
+                chosen = _lookup_manual_override(
+                    manual_overrides, rec.course_code_raw, rec.course_name_raw, rec.credit
                 )
                 if chosen:
                     rec.module_code = chosen
                     rec.match_method = "manual"
                     rec.match_status = "manual"
-            db.commit()
+            if commit:
+                db.commit()
 
         raw_total_credit = round(sum(r.credit for r in records), 2)
 
@@ -532,6 +543,7 @@ class CreditAggregator:
 
         normalizer = CourseNormalizer(db=db, settings=self.settings)
 
+        winners: list[tuple[list[tuple[int, StudentTranscript]], int, StudentTranscript]] = []
         for _gkey, items in grouped.items():
             # Select winner according to dedup_policy
             if self.settings.dedup_policy == "latest":
@@ -546,6 +558,14 @@ class CreditAggregator:
                 winner_idx, winner = max(
                     items, key=lambda x: _score_rank_tuple(x[1], x[0])
                 )
+            winners.append((items, winner_idx, winner))
+
+        has_any_gp = any(
+            not _is_pass_fail_course(w) and w.grade_point is not None
+            for _, _, w in winners
+        )
+
+        for items, winner_idx, winner in winners:
 
             had_prior_fail = False
             # Account for non-winner duplicates
@@ -587,17 +607,22 @@ class CreditAggregator:
             is_pf = _is_pass_fail_course(winner)
             gp_val = winner.grade_point
             if not is_pf and (gp_val is not None or winner.score_num is not None or not winner.is_passed):
-                eff_gp = float(gp_val) if gp_val is not None else 0.0
-                gpa_num_sum += winner.credit * eff_gp
-                gpa_cred_sum += winner.credit
+                # 未提供绩点时绝不将已通过课程按 0.0 计入 GPA；仅当成绩单存在真实绩点数据时才把挂科按 0.0 计入分母
+                include_in_gpa = gp_val is not None or (not winner.is_passed and has_any_gp)
+                eff_gp: float | None = (
+                    float(gp_val) if gp_val is not None else (0.0 if include_in_gpa else None)
+                )
                 graded_cnt += 1
                 sem_key = (winner.semester or "未标注学期").strip()
                 sb = sem_stats.setdefault(
                     sem_key,
                     {"semester": sem_key, "gpa_num": 0.0, "gpa_credits": 0.0, "earned_credits": 0.0, "course_count": 0},
                 )
-                sb["gpa_num"] += winner.credit * eff_gp
-                sb["gpa_credits"] += winner.credit
+                if include_in_gpa and eff_gp is not None:
+                    gpa_num_sum += winner.credit * eff_gp
+                    gpa_cred_sum += winner.credit
+                    sb["gpa_num"] += winner.credit * eff_gp
+                    sb["gpa_credits"] += winner.credit
                 if winner.is_passed:
                     sb["earned_credits"] += winner.credit
                 sb["course_count"] += 1
@@ -791,6 +816,7 @@ class CreditAggregator:
         )
 
         if not passed:
+            db.rollback()
             db.add(
                 AuditLog(
                     ts=now_iso(),
@@ -835,7 +861,7 @@ class CreditAggregator:
             [c for c in ranked_for_hl if c["is_passed"]],
             key=lambda c: (
                 c["score_num"] if c["score_num"] is not None else -1.0,
-                c["grade_point"],
+                c["grade_point"] if c["grade_point"] is not None else -1.0,
             ),
             reverse=True,
         )[:5]
@@ -843,7 +869,7 @@ class CreditAggregator:
             [c for c in ranked_for_hl if c["is_passed"]],
             key=lambda c: (
                 c["score_num"] if c["score_num"] is not None else 999.0,
-                c["grade_point"],
+                c["grade_point"] if c["grade_point"] is not None else 999.0,
             ),
         )[:5]
         gpa_summary = GpaSummary(

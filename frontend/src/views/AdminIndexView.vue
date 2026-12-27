@@ -7,8 +7,9 @@
 -->
 <template>
   <div class="page-container">
+    <h1>索引管理</h1>
     <!-- 顶部核心指标卡片（语料指纹 / 嵌入覆盖率 / 嵌入重排模型 / 生成模型） -->
-    <el-row :gutter="14">
+    <el-row :gutter="16">
       <el-col :xs="24" :md="6">
         <el-card shadow="never" class="stat-card">
           <div class="stat-label">语料指纹 (corpus_hash)</div>
@@ -46,7 +47,7 @@
     </el-row>
 
     <!-- 外部依赖实时探活结果栏 -->
-    <el-card v-if="adminStore.depsHealth" shadow="never" style="margin-top: 14px">
+    <el-card v-if="adminStore.depsHealth" shadow="never" style="margin-top: 16px">
       <div class="deps-row">
         <span>外部依赖实时探活：</span>
         <el-tag :type="adminStore.depsHealth.deepseek?.reachable ? 'success' : 'danger'" size="small">
@@ -65,7 +66,7 @@
     </el-card>
 
     <!-- 各专业-版本索引分区与切片明细表 -->
-    <el-card shadow="never" style="margin-top: 14px">
+    <el-card shadow="never" style="margin-top: 16px">
       <template #header>
         <div class="toolbar">
           <span class="title">索引分区与切片明细</span>
@@ -104,7 +105,7 @@
     </el-card>
 
     <!-- 异步索引重建触发面板（支持按文档筛选与强制重算） -->
-    <el-card shadow="never" style="margin-top: 14px">
+    <el-card shadow="never" style="margin-top: 16px">
       <template #header>
         <span class="title">触发异步索引重建（带串行锁与增量跳过）</span>
       </template>
@@ -253,21 +254,21 @@ async function triggerRebuild() {
 }
 
 .stat-label {
-  font-size: 12.5px;
-  color: #64748b;
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 
 .stat-value {
   margin-top: 8px;
   font-size: 22px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .stat-value.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 18px;
-  color: #1d4ed8;
+  color: var(--primary);
 }
 
 .stat-value.sm {
@@ -277,7 +278,7 @@ async function triggerRebuild() {
 .stat-sub {
   margin-top: 6px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .deps-row {
@@ -297,7 +298,7 @@ async function triggerRebuild() {
 .title {
   font-size: 15px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .rebuild-row {
@@ -314,6 +315,6 @@ async function triggerRebuild() {
 
 .task-msg {
   font-size: 12px;
-  color: #475569;
+  color: var(--muted-foreground);
 }
 </style>

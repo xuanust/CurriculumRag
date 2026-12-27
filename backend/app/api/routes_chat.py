@@ -23,7 +23,7 @@ from app.api.deps import ServiceRegistry, get_registry
 from app.core.auth import require_user
 from app.core.errors import AppError
 from app.db.models import User
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.modules.version.resolver import VersionResolver
 from app.schemas.chat import (
     ChatQueryRequest,
@@ -170,7 +170,9 @@ async def chat_query(
     """执行流式 RAG 问答，以 SSE 实时推送元数据、答案分片、核验结果与引用卡片。"""
     if req.session_key:
         sess = reg.pipeline.sessions.get_by_key(db, req.session_key)
-        if sess is not None and sess.user_id != current_user.id:
+        if sess is None:
+            raise AppError("SESSION_NOT_FOUND", "会话不存在或已删除", 404)
+        if sess.user_id != current_user.id:
             raise AppError(
                 code="FORBIDDEN",
                 message="无权访问该会话",
@@ -179,8 +181,17 @@ async def chat_query(
     # 安全隔离：若前端勾选携带个人学分上下文，后端强制重写 student_hash 为当前用户 ID，忽略客户端伪造值
     if req.options.student_hash:
         req.options.student_hash = f"uid_{current_user.id}"
+    user_id = current_user.id
+    factory = get_session_factory()
+
+    async def events():
+        # Streaming can outlive the request dependency, including on disconnect.
+        with factory() as stream_db:
+            async for event in reg.pipeline.run_stream(stream_db, req, user_id=user_id):
+                yield event
+
     return StreamingResponse(
-        reg.pipeline.run_stream(db, req, user_id=current_user.id),
+        events(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

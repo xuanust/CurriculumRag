@@ -18,14 +18,14 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
-class PasteTranscriptRow(BaseModel):
+class PasteTranscriptRow(BaseModel, allow_inf_nan=False):
     """单条标准化成绩单记录（兼容教务粘贴、Excel 与 CSV 字段）。"""
     seq: int | None = None
     semester: str | None = None
     course_code: str | None = None
-    course_name: str
+    course_name: str = Field(min_length=1, pattern=r"\S")
     department: str | None = None
-    credit: float
+    credit: float = Field(ge=0)
     hours: float | None = None
     score_raw: str | None = None
     score_num: float | None = None
@@ -66,10 +66,10 @@ class ParsePasteResponse(BaseModel):
 class CreditAnalyzeRequest(BaseModel):
     """学分归集分析 JSON 请求体（支持手工覆盖课程归属模块）。"""
     student_hash: str | None = None
-    major: str = "软件工程"
-    enrollment_ym: str | None = None
-    grade: int | None = None
-    rows: list[PasteTranscriptRow] = Field(default_factory=list)
+    major: str = Field(default="软件工程", pattern=r"\S", max_length=100)
+    enrollment_ym: str | None = Field(default=None, pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")
+    grade: int | None = Field(default=None, ge=1000, le=9999)
+    rows: list[PasteTranscriptRow] = Field(default_factory=list, max_length=10000)
     manual_overrides: dict[str, str] = Field(default_factory=dict)
 
 

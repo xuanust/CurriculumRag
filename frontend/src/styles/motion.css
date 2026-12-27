@@ -1,0 +1,54 @@
+@media (prefers-reduced-motion: no-preference) {
+  .page-enter-active {
+    animation: change-page var(--dur-slow) var(--ease-standard);
+  }
+
+  .page-leave-active { display: none; }
+
+  .messages-list, .register-card .section-box, .el-tab-pane {
+    animation: change-panel var(--dur-base) var(--ease-standard);
+  }
+
+  .messages-list .msg-row:nth-last-child(-n+2) {
+    animation: new-message var(--dur-slow) var(--ease-tactile);
+  }
+
+  body .el-button, .appearance, .roles button, .demo-card, .cite-card,
+  .session-title, .sidebar-toggle, .nav-link, .sub-link, .user-trigger {
+    transition: transform var(--dur-base) var(--ease-tactile),
+      background-color var(--dur-fast) var(--ease-standard),
+      color var(--dur-fast) var(--ease-standard),
+      border-color var(--dur-fast) var(--ease-standard);
+  }
+
+  body button:active:not(:disabled, .is-loading, .is-disabled),
+  .nav-link:active, .sub-link:active {
+    transform: scale(.96);
+    transition-duration: 80ms;
+  }
+
+  .demo-card::after {
+    transition: transform var(--dur-base) var(--ease-spring);
+  }
+
+  @media (hover: hover) {
+    .demo-card:hover::after { transform: translate(4px, -4px); }
+    .demo-card:hover { transform: translateX(4px); }
+    .el-button:not(.is-link, .is-disabled, .is-loading):hover:not(:active) {
+      transform: translateY(-2px);
+    }
+  }
+}
+
+@keyframes change-page {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes change-panel {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes new-message {
+  from { opacity: 0; transform: translateY(16px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}

@@ -57,6 +57,12 @@ def create_sqlite_engine(db_path: Path | str) -> Engine:
 def _run_sqlite_migrations(engine: Engine) -> None:
     """执行幂等原地 SQLite 表结构升级，保留既有业务数据。"""
     with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages (session_id, id)"
+        ))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_issues_doc_resolved ON parse_issues (document_id, resolved)"
+        ))
         for table_name, index_name in (
             ("sessions", "idx_sessions_user"),
             ("student_transcript", "idx_transcript_user"),

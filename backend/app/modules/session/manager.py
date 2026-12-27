@@ -51,22 +51,24 @@ class SessionManager:
         self, db: DBSession, user_id: int, limit: int = 30
     ) -> list[dict[str, Any]]:
         """按最近活跃时间倒序列出用户会话，并以首条提问前 18 字生成标题摘要。"""
+        first_message = (
+            db.query(Message.content)
+            .filter(Message.session_id == ChatSession.id, Message.role == "user")
+            .order_by(Message.id.asc())
+            .limit(1)
+            .correlate(ChatSession)
+            .scalar_subquery()
+        )
         sessions = (
-            db.query(ChatSession)
+            db.query(ChatSession, first_message)
             .filter(ChatSession.user_id == user_id)
             .order_by(ChatSession.last_active_at.desc(), ChatSession.id.desc())
             .limit(limit)
             .all()
         )
         out: list[dict[str, Any]] = []
-        for s in sessions:
-            first_msg = (
-                db.query(Message.content)
-                .filter(Message.session_id == s.id, Message.role == "user")
-                .order_by(Message.id.asc())
-                .first()
-            )
-            txt = (first_msg[0] if first_msg else "").strip()
+        for s, first_msg in sessions:
+            txt = (first_msg or "").strip()
             # 尚无用户提问时回退为“专业 · 入学年月（版本）”占位标题
             if txt:
                 short = f"{txt[:18]}…" if len(txt) > 18 else txt
@@ -197,7 +199,7 @@ class SessionManager:
         db.add(msg)
         # 仅在写入用户消息时递增轮次计数，一问一答计为 1 轮
         if role == "user":
-            session.turn_count += 1
+            session.turn_count = ChatSession.turn_count + 1
         session.last_active_at = ts
         db.commit()
         db.refresh(msg)

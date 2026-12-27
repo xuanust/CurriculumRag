@@ -8,7 +8,11 @@
   <div class="app-shell">
     <AppHeader v-if="!route.meta.hideHeader" />
     <main class="app-main">
-      <router-view />
+      <router-view v-slot="{ Component, route: current }">
+        <Transition name="page">
+          <component :is="Component" :key="current.path" />
+        </Transition>
+      </router-view>
     </main>
   </div>
 </template>
