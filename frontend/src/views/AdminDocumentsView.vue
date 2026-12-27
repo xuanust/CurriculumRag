@@ -7,12 +7,12 @@
 -->
 <template>
   <div class="page-container">
+    <h1>培养方案与文档</h1>
     <el-card shadow="never">
       <!-- 筛选工具条与上传入口 -->
       <template #header>
         <div class="toolbar">
           <div class="toolbar-left">
-            <span class="title">培养方案与语料文档管理</span>
             <el-input
               v-model="filterMajor"
               placeholder="筛选专业（如 软件工程）"
@@ -76,7 +76,7 @@
                 <el-tag v-if="row.issues_unresolved > 0" type="danger" size="small">
                   {{ row.issues_unresolved }} 条
                 </el-tag>
-                <span v-else style="color: #64748b">0</span>
+                <span v-else style="color: var(--muted-foreground)">0</span>
               </template>
             </el-table-column>
             <el-table-column prop="page_count" label="页数" width="65" />
@@ -339,19 +339,12 @@ function jumpToFix(iss: ParseIssueItem) {
   gap: 10px;
 }
 
-.title {
-  font-size: 15px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-right: 8px;
-}
-
 .task-banner {
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 14px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .task-head {

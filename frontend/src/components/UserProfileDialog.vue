@@ -94,7 +94,7 @@
           type="info"
           :closable="false"
           show-icon
-          style="margin-bottom: 14px"
+          style="margin-bottom: 16px"
           title="旧密码与新密码均经 RSA-OAEP 加密传输；修改成功后旧登录令牌将立即失效。"
         />
 
@@ -286,11 +286,11 @@ async function submitChangePassword() {
 <style scoped>
 /* 个人元信息摘要卡片与弹窗底部按钮布局 */
 .meta-box {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 14px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -301,11 +301,11 @@ async function submitChangePassword() {
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
-  color: #334155;
+  color: var(--foreground);
 }
 
 .meta-label {
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .dialog-actions {

@@ -7,6 +7,7 @@
 -->
 <template>
   <div class="page-container">
+    <h1>学分归集分析</h1>
     <!-- 顶部适用口径栏与示例/清空操作工具条 -->
     <el-card shadow="never" class="top-card">
       <div class="profile-bar">
@@ -55,8 +56,8 @@
         </div>
 
         <div class="profile-actions">
-          <el-button size="small" type="success" plain @click="loadDemoTranscript">
-            载入示例成绩单（含重修/挂科/歧义）
+          <el-button size="small" plain @click="loadDemoTranscript">
+            载入示例成绩单
           </el-button>
           <el-button size="small" type="danger" plain @click="clearTranscript">
             清空成绩记录
@@ -66,16 +67,16 @@
     </el-card>
 
     <!-- 第一步：成绩单采集页签（网页粘贴去重 / Excel/CSV 上传） -->
-    <el-card shadow="never" style="margin-top: 14px">
+    <el-card shadow="never" style="margin-top: 16px">
       <template #header>
         <div class="card-header-flex">
-          <span>第一步：导入教务成绩单（支持分页复制粘贴去重累加 / Excel / CSV）</span>
-          <span class="sub-tip">不支持 PDF 或 Word 成绩单，解析后按当前登录账号隔离保存计算</span>
+          <span>导入成绩单</span>
+          <span class="sub-tip">支持分批粘贴，自动去重。成绩仅保存在当前账号下。</span>
         </div>
       </template>
 
       <el-tabs v-model="inputTab">
-        <el-tab-pane label="教务网页复制粘贴（推荐）" name="paste">
+        <el-tab-pane label="粘贴教务成绩" name="paste">
           <div class="paste-zone" @paste="handlePaste">
             <el-input
               v-model="pasteText"
@@ -202,7 +203,7 @@
       />
 
       <!-- 核心指标与分项学分守恒对账卡片 -->
-      <el-row :gutter="14" style="margin-top: 14px">
+      <el-row :gutter="16" style="margin-top: 16px">
         <el-col :xs="24" :md="6">
           <el-card shadow="never" class="metric-card">
             <div class="metric-label">有效已归集学分（去重且通过）</div>
@@ -266,8 +267,8 @@
       <!-- 通识已通过类别与未通过/待重修课程明细 -->
       <el-row
         v-if="(summary.gen_ed_breakdown?.length || 0) > 0 || (summary.failed_courses?.length || 0) > 0"
-        :gutter="14"
-        style="margin-top: 14px"
+        :gutter="16"
+        style="margin-top: 16px"
       >
         <el-col v-if="(summary.gen_ed_breakdown?.length || 0) > 0" :xs="24" :md="12">
           <el-card shadow="never">
@@ -287,9 +288,9 @@
           </el-card>
         </el-col>
         <el-col v-if="(summary.failed_courses?.length || 0) > 0" :xs="24" :md="12">
-          <el-card shadow="never" style="border-color: #fecaca">
+          <el-card shadow="never" style="border-color: var(--el-color-danger-light-5)">
             <template #header>
-              <span style="color: #b91c1c">
+              <span style="color: var(--danger-text)">
                 未通过 / 待重修课程（共 {{ summary.failed_courses!.length }} 门，不计入已修学分）
               </span>
             </template>
@@ -311,7 +312,7 @@
       <el-card
         v-if="pendingOverrideRows.length > 0"
         shadow="never"
-        style="margin-top: 14px; border-color: #fde68a"
+        style="margin-top: 16px; border-color: var(--el-color-warning-light-5)"
       >
         <template #header>
           <div class="card-header-flex">
@@ -359,7 +360,7 @@
       </el-card>
 
       <!-- 模块学分汇总与选课池缺口对照主表 -->
-      <el-card shadow="never" style="margin-top: 14px">
+      <el-card shadow="never" style="margin-top: 16px">
         <template #header>
           <div class="card-header-flex">
             <span>模块学分汇总与选课池缺口对照</span>
@@ -882,13 +883,13 @@ async function openGapModal(moduleCode: string) {
 
 .ctrl-label {
   font-size: 13px;
-  color: #475569;
+  color: var(--muted-foreground);
   font-weight: 500;
 }
 
 .hash-pill {
   font-size: 12px;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .profile-actions {
@@ -908,7 +909,7 @@ async function openGapModal(moduleCode: string) {
 .sub-tip {
   font-size: 12px;
   font-weight: 400;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .paste-toolbar {
@@ -933,7 +934,7 @@ async function openGapModal(moduleCode: string) {
 .warn-list {
   margin: 6px 0 0;
   padding-left: 18px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .metric-card {
@@ -942,20 +943,20 @@ async function openGapModal(moduleCode: string) {
 
 .metric-label {
   font-size: 13px;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 
 .metric-val {
   margin-top: 8px;
   font-size: 30px;
   font-weight: 700;
-  color: #1d4ed8;
+  color: var(--primary);
 }
 
 .metric-sub {
   margin-top: 4px;
-  font-size: 12.5px;
-  color: #475569;
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 
 .recon-head {
@@ -972,8 +973,8 @@ async function openGapModal(moduleCode: string) {
 }
 
 .recon-cell {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
   display: flex;
@@ -982,34 +983,34 @@ async function openGapModal(moduleCode: string) {
 }
 
 .recon-cell span {
-  font-size: 11.5px;
-  color: #64748b;
+  font-size: 12px;
+  color: var(--muted-foreground);
 }
 
 .recon-cell strong {
   font-size: 16px;
-  color: #0f172a;
+  color: var(--foreground);
 }
 
 .gap-pos {
-  color: #d97706;
+  color: var(--warning-text);
   font-weight: 600;
 }
 
 .gap-neg {
-  color: #059669;
+  color: var(--status-online-fg);
   font-weight: 600;
 }
 
 .gap-summary-line {
   margin-bottom: 10px;
-  font-size: 13.5px;
-  color: #334155;
+  font-size: 14px;
+  color: var(--foreground);
 }
 
 .gap-disclaimer {
   margin-top: 10px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--muted-foreground);
 }
 </style>
